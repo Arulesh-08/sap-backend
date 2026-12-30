@@ -13,8 +13,12 @@ if (!process.env.JWT_SECRET) {
   console.error("❌ FATAL: JWT_SECRET environment variable is not set. Refusing to start.");
   process.exit(1);
 }
+if (process.env.JWT_SECRET.length < 32) {
+  console.warn("⚠️ WARNING: JWT_SECRET is shorter than 32 characters. Use a long random secret in production.");
+}
 
 const app = express();
+app.disable("x-powered-by");
 
 // ── Trust reverse proxy (Render, Cloudflare, Vercel, AWS ALB) ────────────────
 // Essential for rate-limiting by client IP instead of proxy internal IP.
@@ -34,6 +38,12 @@ app.use(
   helmet({
     crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+    noSniff: true,
+    hsts: {
+      maxAge: 31536000,
+      includeSubDomains: true,
+    },
     contentSecurityPolicy: false,
   })
 );
@@ -75,8 +85,8 @@ app.use(express.urlencoded({ extended: true, limit: "50kb" }));
 // ── High-capacity API rate limiter (2,000 req / 15 min per user, 10,000/IP public)
 app.use("/api", apiLimiter);
 
-// Serve static uploaded files
-app.use("/uploads", express.static(uploadsDir));
+// Uploaded certificates are NEVER served publicly from disk — they are served
+// exclusively through the authenticated & authorized GET /api/points/proof/:studentId/:activityId endpoint.
 
 // Connect to MongoDB with high-concurrency connection pool
 const mongoURI = process.env.MONGO_URI || "mongodb://localhost:27017/sap-db";
@@ -113,7 +123,8 @@ app.use("/api/admin", require("./routes/admin"));
 
 // Check if reportRoutes exists before mounting
 if (fs.existsSync(path.join(__dirname, "routes", "reportRoutes.js"))) {
-  app.use("/api/report", require("./routes/reportRoutes"));
+  const { reportLimiter } = require("./middleware/rateLimiter");
+  app.use("/api/report", reportLimiter, require("./routes/reportRoutes"));
 }
 
 // Health check endpoint

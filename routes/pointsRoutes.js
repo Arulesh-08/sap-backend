@@ -1,4 +1,7 @@
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const mongoose = require("mongoose");
 const { v2: cloudinary } = require("cloudinary");
 const express = require("express");
 const User = require("../models/User");
@@ -9,6 +12,79 @@ const { getPoints, getActiveStructure } = require("../config/pointStructure");
 const { calculateSAPMark } = require("../utils/generateReport");
 
 const router = express.Router();
+const UPLOADS_DIR = path.resolve(__dirname, "..", "uploads");
+
+// Detect real image/PDF MIME type from file magic bytes (never trust client headers)
+function detectMimeFromBuffer(buf, fallbackUrl = "") {
+  if (!buf || buf.length < 4) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: "image/jpeg", ext: "jpg" };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) {
+    return { mime: "image/png", ext: "png" };
+  }
+  // PDF: %PDF-
+  if (buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46) {
+    return { mime: "application/pdf", ext: "pdf" };
+  }
+  // Safe extension fallback only if magic check is inconclusive
+  const ext = path.extname(String(fallbackUrl).split("?")[0]).toLowerCase();
+  if (ext === ".jpg" || ext === ".jpeg") return { mime: "image/jpeg", ext: "jpg" };
+  if (ext === ".png") return { mime: "image/png", ext: "png" };
+  if (ext === ".pdf") return { mime: "application/pdf", ext: "pdf" };
+  return null;
+}
+
+// Strict magic-bytes check for uploads (no extension fallback)
+function isValidCertificateBuffer(buf) {
+  if (!buf || buf.length < 8) return false;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true; // JPEG
+  if (
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) return true; // PNG
+  if (buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46) return true; // PDF
+  return false;
+}
+
+// Best-effort cleanup of uploaded file (Cloudinary or local disk)
+async function cleanupUploadedFile(file) {
+  if (!file || !file.path) return;
+  if (file.path.startsWith("http://") || file.path.startsWith("https://")) {
+    await cloudinary.uploader.destroy(file.filename, {
+      resource_type: file.mimetype === "application/pdf" ? "raw" : "image",
+    }).catch(() => {});
+  } else if (fs.existsSync(file.path)) {
+    try { fs.unlinkSync(file.path); } catch (_) {}
+  }
+}
+
+// SSRF guard: only allow fetching certificates from Cloudinary HTTPS
+function toSafeCloudinaryUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname !== "res.cloudinary.com") return null;
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.protocol = "https:";
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+// Path traversal guard for local uploads directory
+function toSafeLocalUploadPath(proofUrl) {
+  const cleanPath = String(proofUrl).startsWith("/") ? String(proofUrl).slice(1) : String(proofUrl);
+  const resolved = path.resolve(__dirname, "..", cleanPath);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep)) return null;
+  return resolved;
+}
 
 // Strip HTML tags + trim — prevents stored XSS in text fields
 function sanitise(str, maxLen = 200) {
@@ -56,6 +132,81 @@ function generateVerificationCode() {
 // straight from the official doc. The dropdown UI is built entirely from this.
 router.get("/categories", protect, (req, res) => {
   res.json(getActiveStructure());
+});
+
+// GET /api/points/proof/:studentId/:activityId
+// Authenticated inline proof viewer proxy.
+// Serves certificates (both images & PDFs, Cloudinary raw/image & local disk)
+// with Content-Disposition: inline and real magic-byte Content-Type so they
+// render directly on screen inside the modal instead of breaking or downloading.
+router.get("/proof/:studentId/:activityId", protect, async (req, res) => {
+  try {
+    const { studentId, activityId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(studentId) || !mongoose.Types.ObjectId.isValid(activityId)) {
+      return res.status(400).json({ message: "Invalid student or activity ID." });
+    }
+
+    // Students may ONLY view their own proof
+    if (req.user.role === "student" && String(req.user.id) !== String(studentId)) {
+      return res.status(403).json({ message: "Access denied. You can only view your own certificates." });
+    }
+
+    const record = await StudentPoints.findOne({ student: studentId })
+      .populate("student", "name rollNumber year section advisor")
+      .lean();
+    if (!record || !record.student) {
+      return res.status(404).json({ message: "Student record not found." });
+    }
+
+    // Advisors may ONLY view proofs for students in their assigned class
+    if (req.user.role === "advisor") {
+      const advisorUser = await User.findById(req.user.id).select("_id year section").lean();
+      if (!advisorUser || !isAdvisorForStudent(advisorUser, record.student)) {
+        return res.status(403).json({ message: "Access denied. You can only view certificates for your assigned class." });
+      }
+    }
+
+    const activity = (record.activities || []).find((a) => String(a._id) === String(activityId));
+    if (!activity || !activity.proofUrl) {
+      return res.status(404).json({ message: "Certificate proof not found." });
+    }
+
+    const proofUrl = String(activity.proofUrl);
+    let fileBuffer = null;
+
+    if (proofUrl.startsWith("http://") || proofUrl.startsWith("https://")) {
+      const safeUrl = toSafeCloudinaryUrl(proofUrl);
+      if (!safeUrl) {
+        return res.status(400).json({ message: "Unsupported certificate storage host." });
+      }
+      const upstream = await fetch(safeUrl, { signal: AbortSignal.timeout(15000) });
+      if (!upstream.ok) {
+        return res.status(502).json({ message: "Could not retrieve certificate from storage." });
+      }
+      fileBuffer = Buffer.from(await upstream.arrayBuffer());
+    } else {
+      const localPath = toSafeLocalUploadPath(proofUrl);
+      if (!localPath || !fs.existsSync(localPath)) {
+        return res.status(404).json({ message: "Certificate file not found on server." });
+      }
+      fileBuffer = await fs.promises.readFile(localPath);
+    }
+
+    const detected = detectMimeFromBuffer(fileBuffer, proofUrl);
+    if (!detected) {
+      return res.status(415).json({ message: "Unsupported certificate file type." });
+    }
+
+    res.setHeader("Content-Type", detected.mime);
+    res.setHeader("Content-Disposition", `inline; filename="certificate.${detected.ext}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.setHeader("Content-Length", fileBuffer.length);
+    return res.send(fileBuffer);
+  } catch (err) {
+    console.error("[points/proof]", err);
+    return res.status(500).json({ message: "Failed to load certificate proof." });
+  }
 });
 
 // Student submits a new activity for points, with a certificate file attached.
@@ -112,6 +263,7 @@ router.post(
 
       const points = await getPoints(category, type, tier);
       if (points === null) {
+        await cleanupUploadedFile(req.file);
         return res.status(400).json({ message: "Invalid category/type/tier combination" });
       }
 
@@ -120,12 +272,12 @@ router.post(
         record = await StudentPoints.create({ student: req.user.id, activities: [] });
       }
 
-      // Hash certificate content whether from Cloudinary or local disk
+      // Hash & verify REAL certificate content (magic bytes) whether from Cloudinary or local disk
       let proofHash;
       if (req.file) {
         let fileBuffer;
         if (req.file.path.startsWith("http://") || req.file.path.startsWith("https://")) {
-          const response = await fetch(req.file.path);
+          const response = await fetch(req.file.path, { signal: AbortSignal.timeout(15000) });
           if (!response.ok) {
             throw new Error(`Failed to read uploaded certificate for verification (${response.status}).`);
           }
@@ -133,21 +285,20 @@ router.post(
         } else {
           fileBuffer = fs.readFileSync(req.file.path);
         }
+
+        // Reject spoofed/disguised files (e.g. HTML/JS/EXE renamed to .jpg)
+        if (!isValidCertificateBuffer(fileBuffer)) {
+          await cleanupUploadedFile(req.file);
+          return res.status(400).json({
+            message: "Invalid certificate file content. Only real JPG, PNG, and PDF files are allowed.",
+          });
+        }
+
         proofHash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
 
         const duplicate = record.activities.find((a) => a.proofHash === proofHash);
         if (duplicate) {
-          if (req.file.path.startsWith("http://") || req.file.path.startsWith("https://")) {
-            await cloudinary.uploader.destroy(req.file.filename, {
-              resource_type: req.file.mimetype?.startsWith("video/")
-                ? "video"
-                : req.file.mimetype === "application/pdf"
-                ? "raw"
-                : "image",
-            }).catch(() => {});
-          } else if (fs.existsSync(req.file.path)) {
-            fs.unlinkSync(req.file.path);
-          }
+          await cleanupUploadedFile(req.file);
           return res.status(400).json({
             message: "This certificate has already been submitted for a previous activity.",
           });
@@ -427,6 +578,13 @@ router.patch(
       const decision = status;
       const role = req.user.role;
 
+      if (
+        !mongoose.Types.ObjectId.isValid(req.params.studentId) ||
+        !mongoose.Types.ObjectId.isValid(req.params.activityId)
+      ) {
+        return res.status(400).json({ message: "Invalid student or activity ID." });
+      }
+
       if (!["approved", "rejected"].includes(decision)) {
         return res.status(400).json({ message: "Status must be 'approved' or 'rejected'." });
       }
@@ -595,6 +753,13 @@ router.patch(
   async (req, res) => {
     try {
       const { remarks } = req.body;
+
+      if (
+        !mongoose.Types.ObjectId.isValid(req.params.studentId) ||
+        !mongoose.Types.ObjectId.isValid(req.params.activityId)
+      ) {
+        return res.status(400).json({ message: "Invalid student or activity ID." });
+      }
 
       const record = await StudentPoints.findOne({ student: req.params.studentId }).populate({
         path: "student",

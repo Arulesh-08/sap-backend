@@ -1,5 +1,6 @@
 const express = require("express");
 const path = require("path");
+const mongoose = require("mongoose");
 const { protect } = require("../middleware/auth");
 const User = require("../models/User");
 const StudentPoints = require("../models/StudentPoints");
@@ -7,6 +8,13 @@ const { generateSAPReport, calculateSAPMark } = require("../utils/generateReport
 const { generateCategoryReportPDF, formatDate } = require("../utils/generateCategoryReport");
 
 const router = express.Router();
+
+// Neutralize CSV formula injection (=, +, -, @, tab, CR) before RFC-4180 quoting
+function safeCsvCell(value) {
+  const str = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
 
 const CATEGORIES = [
   "1. Paper/Poster/Project Presentation",
@@ -317,7 +325,7 @@ router.get("/category-excel", protect, async (req, res) => {
     ]);
 
     const csvContent = [header, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+      .map((row) => row.map(safeCsvCell).join(","))
       .join("\r\n");
 
     const safeCat = (category || "Category").replace(/[^a-zA-Z0-9]/g, "_").slice(0, 30);
@@ -505,15 +513,36 @@ router.get("/summary/advisor", protect, async (req, res) => {
 // GET /api/report/:studentId — downloads the filled evaluation sheet + certificates as one PDF
 router.get("/:studentId", protect, async (req, res) => {
   try {
-    // A student can only pull their own report; staff can pull any student's
+    if (!mongoose.Types.ObjectId.isValid(req.params.studentId)) {
+      return res.status(400).json({ message: "Invalid student ID." });
+    }
+
+    // A student can only pull their own report
     if (req.user.role === "student" && req.user.id !== req.params.studentId) {
       return res.status(403).json({ message: "Not allowed to view this report" });
     }
 
-    const user = await User.findById(req.params.studentId);
-    const studentPoints = await StudentPoints.findOne({ student: req.params.studentId });
+    const user = await User.findById(req.params.studentId).select("-password").lean();
+    if (!user) {
+      return res.status(404).json({ message: "Student record not found" });
+    }
 
-    if (!user || !studentPoints) {
+    // Advisors can only pull reports for students in their assigned class
+    if (req.user.role === "advisor") {
+      const advisorUser = await User.findById(req.user.id).select("_id year section").lean();
+      const sameAdvisor = user.advisor && String(user.advisor) === String(req.user.id);
+      const sameClass =
+        advisorUser &&
+        Number(user.year) === Number(advisorUser.year) &&
+        String(user.section || "").trim().toUpperCase() === String(advisorUser.section || "").trim().toUpperCase();
+      if (!sameAdvisor && !sameClass) {
+        return res.status(403).json({ message: "Not allowed to view reports outside your assigned class" });
+      }
+    }
+
+    const studentPoints = await StudentPoints.findOne({ student: req.params.studentId }).lean();
+
+    if (!studentPoints) {
       return res.status(404).json({ message: "Student record not found" });
     }
 
@@ -523,14 +552,16 @@ router.get("/:studentId", protect, async (req, res) => {
 
     const pdfBytes = await generateSAPReport(user, studentPoints, certificatePaths);
 
-    const filename = `SAP_Report_${user.rollNumber || user._id}.pdf`;
+    const safeRoll = String(user.rollNumber || user._id).replace(/[^a-zA-Z0-9_-]/g, "");
+    const filename = `SAP_Report_${safeRoll}.pdf`;
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Length", pdfBytes.length);
     res.send(Buffer.from(pdfBytes));
   } catch (err) {
     console.error("[report/:studentId]", err);
-    res.status(500).json({ message: err.message });
+    res.status(500).json({ message: "Failed to generate student report." });
   }
 });
 

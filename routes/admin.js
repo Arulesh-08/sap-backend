@@ -1,6 +1,7 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const router = express.Router();
 const User = require("../models/User");
 const StudentPoints = require("../models/StudentPoints");
@@ -47,7 +48,7 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
   try {
     const { name, email, password, role, rollNumber, department, year, section, assignedClass } = req.body;
 
-    if (!name || !email || !password) {
+    if (typeof name !== "string" || typeof email !== "string" || typeof password !== "string" || !name || !email || !password) {
       return res.status(400).json({ message: "Name, email, and password are required." });
     }
     if (!["student", "mentor", "advisor", "hod"].includes(role)) {
@@ -116,8 +117,11 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
 // PATCH /api/admin/rename/:userId — change a user's display name
 router.patch("/rename/:userId", protect, allowRoles("admin"), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.userId)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
     const { name } = req.body;
-    if (!name) return res.status(400).json({ message: "New name is required." });
+    if (typeof name !== "string" || !name.trim()) return res.status(400).json({ message: "New name is required." });
 
     const user = await User.findById(req.params.userId);
     if (!user) return res.status(404).json({ message: "User not found." });
@@ -135,6 +139,9 @@ router.patch("/rename/:userId", protect, allowRoles("admin"), async (req, res) =
 // DELETE /api/admin/user/:userId — delete a user account (and their submissions, if a student)
 router.delete("/user/:userId", protect, allowRoles("admin"), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.userId)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
     const user = await User.findById(req.params.userId);
     if (!user) return res.status(404).json({ message: "User not found." });
 
@@ -218,6 +225,12 @@ router.patch(
   allowRoles("admin"),
   async (req, res) => {
     try {
+      if (
+        !mongoose.Types.ObjectId.isValid(req.params.studentId) ||
+        !mongoose.Types.ObjectId.isValid(req.params.activityId)
+      ) {
+        return res.status(400).json({ message: "Invalid student or activity ID." });
+      }
       const { status, pointsApproved, remarks } = req.body;
 
       if (!["approved", "rejected"].includes(status)) {
@@ -272,8 +285,11 @@ router.patch(
 // self-service (email-based) reset is disabled.
 router.patch("/reset-password/:userId", protect, allowRoles("admin"), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.userId)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
     const { newPassword } = req.body;
-    if (!newPassword || newPassword.length < 8) {
+    if (typeof newPassword !== "string" || newPassword.length < 8) {
       return res.status(400).json({ message: "New password must be at least 8 characters." });
     }
 

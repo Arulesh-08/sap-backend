@@ -154,6 +154,22 @@ const apiLimiter = rateLimit({
   message: { message: "Too many requests. Please try again in a moment." },
 });
 
+/**
+ * ── Report / PDF Generation Limiter ───────────────────────────────────────
+ * Heavy PDF generation endpoints can exhaust CPU/memory under abuse.
+ * Allows 30 PDF/report exports per 5 minutes per authenticated user.
+ */
+const reportLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => getAuthTokenKey(req),
+  message: {
+    message: "Too many report export requests. Please wait a minute and try again.",
+  },
+});
+
 module.exports = {
   loginLimiter,
   loginAccountLimiter,
@@ -162,4 +178,5 @@ module.exports = {
   registerAccountLimiter,
   registerIpLimiter,
   apiLimiter,
+  reportLimiter,
 };

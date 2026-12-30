@@ -315,18 +315,23 @@ function buildEvaluationSheet(user, studentPoints) {
 
 async function downloadFile(url) {
   if (url.startsWith("http://") || url.startsWith("https://")) {
-    const res = await fetch(url);
+    const parsed = new URL(url);
+    if (parsed.hostname !== "res.cloudinary.com") {
+      throw new Error("Blocked non-Cloudinary certificate URL");
+    }
+    parsed.protocol = "https:";
+    const res = await fetch(parsed.toString(), { signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new Error(`Failed to download certificate: ${res.status}`);
     const arrayBuffer = await res.arrayBuffer();
     return Buffer.from(arrayBuffer);
   } else {
-    // Local filesystem path (treat "/uploads/..." as project-relative, not OS root "/")
-    const cleanPath = url.startsWith("/") ? url.slice(1) : url;
-    const localFilePath = url.startsWith("/uploads/")
-      ? path.join(__dirname, "..", cleanPath)
-      : path.isAbsolute(url)
-      ? url
-      : path.join(__dirname, "..", cleanPath);
+    // Local filesystem path with strict traversal guard inside /uploads
+    const uploadsRoot = path.resolve(__dirname, "..", "uploads");
+    const cleanPath = String(url).startsWith("/") ? String(url).slice(1) : String(url);
+    const localFilePath = path.resolve(__dirname, "..", cleanPath);
+    if (!localFilePath.startsWith(uploadsRoot + path.sep)) {
+      throw new Error("Blocked unsafe local certificate path");
+    }
     if (fs.existsSync(localFilePath)) {
       return fs.promises.readFile(localFilePath);
     }

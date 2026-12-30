@@ -40,8 +40,8 @@ router.post("/register", registerLimiter, async (req, res) => {
   try {
     const { name, email, password, rollNumber, department, year, section, assignedClass } = req.body;
 
-    // Validate required fields
-    if (!name || !email || !password) {
+    // Validate required fields & types (prevents NoSQL operator injection like { $ne: "" })
+    if (typeof name !== "string" || typeof email !== "string" || typeof password !== "string" || !name || !email || !password) {
       return res.status(400).json({ message: "Name, email, and password are required." });
     }
 
@@ -112,7 +112,7 @@ router.post("/register", registerLimiter, async (req, res) => {
 router.post("/login", loginLimiter, async (req, res) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
       return res.status(400).json({ message: "Email and password are required." });
     }
 
@@ -141,7 +141,7 @@ router.post("/login", loginLimiter, async (req, res) => {
     const token = jwt.sign(
       { id: user._id, role },
       process.env.JWT_SECRET,
-      { expiresIn: "1d" }
+      { expiresIn: "1d", algorithm: "HS256" }
     );
 
     res.json({
@@ -199,7 +199,12 @@ router.post("/reset-password", async (req, res) => {
 router.post("/change-password", protect, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    if (!currentPassword || !newPassword) {
+    if (
+      typeof currentPassword !== "string" ||
+      typeof newPassword !== "string" ||
+      !currentPassword ||
+      !newPassword
+    ) {
       return res.status(400).json({ message: "Current and new passwords are required." });
     }
 

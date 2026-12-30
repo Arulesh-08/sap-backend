@@ -12,7 +12,12 @@ const protect = (req, res, next) => {
       if (!token) {
         return res.status(401).json({ message: "Not authorized, no token provided" });
       }
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+        algorithms: ["HS256"],
+      });
+      if (!decoded || !decoded.id || !decoded.role) {
+        return res.status(401).json({ message: "Not authorized, invalid token payload" });
+      }
       req.user = decoded;
       return next();
     } catch (error) {
