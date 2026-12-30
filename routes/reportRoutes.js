@@ -368,7 +368,7 @@ router.get("/summary/advisor", protect, async (req, res) => {
     });
 
     const PDFDocument = require("pdfkit");
-    const doc = new PDFDocument({ size: "A3", layout: "landscape", margin: 30, bufferPages: true });
+    const doc = new PDFDocument({ size: "A3", layout: "landscape", margin: 30, bufferPages: true, autoFirstPage: true });
     const chunks = [];
     doc.on("data", (c) => chunks.push(c));
 
@@ -377,52 +377,60 @@ router.get("/summary/advisor", protect, async (req, res) => {
       doc.on("error", reject);
 
       const pageWidth = doc.page.width;
+      const pageHeight = doc.page.height;
+      const bottomLimit = pageHeight - 48;
       const yearLabel = queryYear ? `${queryYear} Year` : "All Years";
       const secLabel = querySec ? `Sec ${querySec}` : "All Sections";
 
       // Header
-      doc.rect(0, 0, pageWidth, 60).fill("#1a3c34");
-      doc.fillColor("#fff").font("Helvetica-Bold").fontSize(15)
-        .text("KONGU ENGINEERING COLLEGE — DEPARTMENT OF INFORMATION TECHNOLOGY", 30, 12, { width: pageWidth - 60 });
-      doc.font("Helvetica").fontSize(10.5).fillColor("#d8e8e0")
-        .text(`Class Advisor SAP Summary Sheet — ${yearLabel} (${secLabel}) Submission Counts & Marks`, 30, 34, { width: pageWidth - 60 });
+      doc.rect(0, 0, pageWidth, 68).fill("#1a3c34");
+      doc.fillColor("#fff").font("Helvetica-Bold").fontSize(14)
+        .text("KONGU ENGINEERING COLLEGE — DEPARTMENT OF INFORMATION TECHNOLOGY", 30, 14, { width: pageWidth - 60, lineBreak: false });
+      doc.font("Helvetica").fontSize(12).fillColor("#d8e8e0")
+        .text(`Class Advisor SAP Summary Sheet — ${yearLabel} (${secLabel})`, 30, 38, { width: pageWidth - 60, lineBreak: false });
 
       doc.fillColor("#222");
-      let y = 75;
+      let y = 82;
 
-      // Column widths
-      const snW = 28, rollW = 65, nameW = 120, totalW = 45, markW = 60;
+      // Column widths sized for 12pt text on A3 landscape
+      const snW = 44, rollW = 92, nameW = 190, totalW = 72, markW = 84;
       const catW = Math.floor((pageWidth - 60 - snW - rollW - nameW - totalW - markW) / CATEGORIES.length);
+      const headerH = 38;
 
-      // Table header
-      doc.font("Helvetica-Bold").fontSize(9);
-      let x = 30;
-      doc.rect(x, y, snW, 34).strokeColor("#888").lineWidth(0.4).stroke();
-      doc.text("S.No", x + 2, y + 10, { width: snW - 4, align: "center" }); x += snW;
-      doc.rect(x, y, rollW, 34).strokeColor("#888").stroke();
-      doc.text("Roll No.", x + 2, y + 10, { width: rollW - 4, align: "center" }); x += rollW;
-      doc.rect(x, y, nameW, 34).strokeColor("#888").stroke();
-      doc.text("Name", x + 2, y + 10, { width: nameW - 4, align: "center" }); x += nameW;
+      function drawSummaryHeader() {
+        doc.font("Helvetica-Bold").fontSize(12).fillColor("#1a3c34");
+        let x = 30;
+        doc.rect(x, y, snW, headerH).fill("#eef3f1").strokeColor("#888").lineWidth(0.4).stroke();
+        doc.fillColor("#1a3c34").text("S.No", x + 2, y + 12, { width: snW - 4, align: "center", lineBreak: false }); x += snW;
+        doc.rect(x, y, rollW, headerH).fill("#eef3f1").strokeColor("#888").stroke();
+        doc.fillColor("#1a3c34").text("Roll No.", x + 2, y + 12, { width: rollW - 4, align: "center", lineBreak: false }); x += rollW;
+        doc.rect(x, y, nameW, headerH).fill("#eef3f1").strokeColor("#888").stroke();
+        doc.fillColor("#1a3c34").text("Name", x + 4, y + 12, { width: nameW - 8, align: "left", lineBreak: false }); x += nameW;
 
-      SHORT_CATS.forEach((cat) => {
-        doc.rect(x, y, catW, 34).strokeColor("#888").stroke();
-        doc.text(cat, x + 2, y + 4, { width: catW - 4, align: "center" });
-        x += catW;
-      });
+        SHORT_CATS.forEach((cat) => {
+          doc.rect(x, y, catW, headerH).fill("#eef3f1").strokeColor("#888").stroke();
+          doc.fillColor("#1a3c34").text(cat, x + 2, y + 12, { width: catW - 4, align: "center", ellipsis: true, lineBreak: false });
+          x += catW;
+        });
 
-      doc.rect(x, y, totalW, 34).strokeColor("#888").stroke();
-      doc.text("Total Pts", x + 2, y + 10, { width: totalW - 4, align: "center" }); x += totalW;
+        doc.rect(x, y, totalW, headerH).fill("#eef3f1").strokeColor("#888").stroke();
+        doc.fillColor("#1a3c34").text("Total", x + 2, y + 12, { width: totalW - 4, align: "center", lineBreak: false }); x += totalW;
 
-      doc.rect(x, y, markW, 34).strokeColor("#888").stroke();
-      doc.text("Mark (/5)", x + 2, y + 10, { width: markW - 4, align: "center" });
-      y += 34;
+        doc.rect(x, y, markW, headerH).fill("#eef3f1").strokeColor("#888").stroke();
+        doc.fillColor("#1a3c34").text("Mark /5", x + 2, y + 12, { width: markW - 4, align: "center", lineBreak: false });
+        y += headerH;
+      }
+
+      drawSummaryHeader();
 
       // Rows
-      doc.font("Helvetica").fontSize(8.5);
+      const rowH = 26;
+      doc.font("Helvetica").fontSize(12);
       students.forEach((student, idx) => {
-        if (y > doc.page.height - 40) {
+        if (y + rowH > bottomLimit) {
           doc.addPage();
           y = 30;
+          drawSummaryHeader();
         }
 
         const record = recordByStudent[student._id.toString()];
@@ -443,31 +451,30 @@ router.get("/summary/advisor", protect, async (req, res) => {
           });
         }
 
-        const rowH = 24;
         const bg = idx % 2 === 0 ? "#f9f9f9" : "#ffffff";
-        x = 30;
+        let x = 30;
 
         doc.rect(x, y, pageWidth - 60, rowH).fill(bg);
 
-        doc.fillColor("#222");
+        doc.fillColor("#222").font("Helvetica").fontSize(12);
         doc.rect(x, y, snW, rowH).strokeColor("#ccc").lineWidth(0.3).stroke();
-        doc.text(String(idx + 1), x + 2, y + 5, { width: snW - 4, align: "center" }); x += snW;
+        doc.text(String(idx + 1), x + 2, y + 6, { width: snW - 4, align: "center", lineBreak: false }); x += snW;
 
         doc.rect(x, y, rollW, rowH).strokeColor("#ccc").stroke();
-        doc.text(student.rollNumber || "-", x + 2, y + 5, { width: rollW - 4, align: "center" }); x += rollW;
+        doc.text(student.rollNumber || "-", x + 2, y + 6, { width: rollW - 4, align: "center", ellipsis: true, lineBreak: false }); x += rollW;
 
         doc.rect(x, y, nameW, rowH).strokeColor("#ccc").stroke();
-        doc.text(student.name, x + 2, y + 5, { width: nameW - 4, ellipsis: true }); x += nameW;
+        doc.text(student.name, x + 4, y + 6, { width: nameW - 8, ellipsis: true, lineBreak: false }); x += nameW;
 
         CATEGORIES.forEach((cat) => {
           const count = categoryPoints[cat];
           doc.rect(x, y, catW, rowH).strokeColor("#ccc").stroke();
           if (count > 0) {
             doc.fillColor("#1a7a4c").font("Helvetica-Bold")
-              .text(String(count), x + 2, y + 5, { width: catW - 4, align: "center" });
+              .text(String(count), x + 2, y + 6, { width: catW - 4, align: "center", lineBreak: false });
             doc.fillColor("#222").font("Helvetica");
           } else {
-            doc.fillColor("#bbb").text("0", x + 2, y + 5, { width: catW - 4, align: "center" });
+            doc.fillColor("#999").text("0", x + 2, y + 6, { width: catW - 4, align: "center", lineBreak: false });
             doc.fillColor("#222");
           }
           x += catW;
@@ -475,25 +482,30 @@ router.get("/summary/advisor", protect, async (req, res) => {
 
         doc.rect(x, y, totalW, rowH).strokeColor("#ccc").stroke();
         doc.font("Helvetica-Bold").fillColor(total > 0 ? "#1a3c34" : "#999")
-          .text(String(total), x + 2, y + 5, { width: totalW - 4, align: "center" }); x += totalW;
+          .text(String(total), x + 2, y + 6, { width: totalW - 4, align: "center", lineBreak: false }); x += totalW;
 
         const mark = calculateSAPMark(total);
         doc.rect(x, y, markW, rowH).strokeColor("#ccc").stroke();
         doc.font("Helvetica-Bold").fillColor(mark > 0 ? "#1a7a4c" : "#999")
-          .text(`${mark} / 5`, x + 2, y + 5, { width: markW - 4, align: "center" });
+          .text(`${mark} / 5`, x + 2, y + 6, { width: markW - 4, align: "center", lineBreak: false });
         doc.font("Helvetica").fillColor("#222");
 
         y += rowH;
       });
 
-      // Page numbers
+      // Stamp page numbers with bottom margin temporarily zeroed so PDFKit NEVER adds blank pages
       const range = doc.bufferedPageRange();
       for (let i = range.start; i < range.start + range.count; i++) {
         doc.switchToPage(i);
-        doc.fontSize(7).fillColor("#999")
-          .text(`Page ${i + 1} of ${range.count}`, 30, doc.page.height - 20, {
-            width: pageWidth - 60, align: "center"
+        const savedBottom = doc.page.margins.bottom;
+        doc.page.margins.bottom = 0;
+        doc.font("Helvetica").fontSize(12).fillColor("#64748b")
+          .text(`Page ${i + 1} of ${range.count}`, 30, pageHeight - 28, {
+            width: pageWidth - 60,
+            align: "center",
+            lineBreak: false,
           });
+        doc.page.margins.bottom = savedBottom;
       }
 
       doc.end();

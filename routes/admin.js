@@ -23,6 +23,27 @@ function generateVerificationCode() {
   return `KEC-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 }
 
+// Normalize advisor display info so deleted/missing advisors always fall back to Admin
+function formatAdvisorForAdmin(advisor) {
+  if (!advisor || advisor.role === "admin") {
+    return {
+      name: "Assigned to Admin",
+      email: advisor?.email || "",
+      assignedClass: "Admin",
+      role: "admin",
+      isAdminFallback: true,
+    };
+  }
+  return {
+    _id: advisor._id,
+    name: advisor.name,
+    email: advisor.email,
+    assignedClass: advisor.assignedClass || "",
+    role: advisor.role,
+    isAdminFallback: false,
+  };
+}
+
 // GET /api/admin/users — list every account, optionally filtered by role, year, and section
 router.get("/users", protect, allowRoles("admin"), async (req, res) => {
   try {
@@ -33,10 +54,14 @@ router.get("/users", protect, allowRoles("admin"), async (req, res) => {
 
     const users = await User.find(filter)
       .select("-password")
-      .populate("advisor", "name email assignedClass")
+      .populate("advisor", "name email role assignedClass")
       .sort({ role: 1, rollNumber: 1, createdAt: -1 })
       .lean();
-    res.json(users);
+
+    const normalized = users.map((u) =>
+      u.role === "student" ? { ...u, advisor: formatAdvisorForAdmin(u.advisor) } : u
+    );
+    res.json(normalized);
   } catch (err) {
     console.error("[admin/users]", err);
     res.status(500).json({ message: "Failed to fetch users." });
@@ -52,7 +77,9 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
       return res.status(400).json({ message: "Name, email, and password are required." });
     }
     if (!["student", "mentor", "advisor", "hod"].includes(role)) {
-      return res.status(400).json({ message: "Invalid role." });
+      return res.status(400).json({
+        message: "Cannot create an admin account. Allowed roles: student, mentor, advisor, hod.",
+      });
     }
     if (!password || password.length < 8) {
       return res.status(400).json({ message: "Password must be at least 8 characters." });
@@ -73,11 +100,16 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
       return res.status(400).json({ message: "A user with this email already exists." });
     }
 
-    // Auto-link advisor for student if matching advisor exists
+    // Auto-link advisor for student (falls back to Admin if no class advisor exists)
     let advisorId = null;
     if (role === "student") {
-      const matchedAdvisor = await User.findOne({ role: "advisor", year: cleanYear, section: cleanSec });
-      if (matchedAdvisor) advisorId = matchedAdvisor._id;
+      const matchedAdvisor = await User.findOne({ role: "advisor", year: cleanYear, section: cleanSec }).select("_id").lean();
+      if (matchedAdvisor) {
+        advisorId = matchedAdvisor._id;
+      } else {
+        const adminUser = await User.findOne({ role: "admin" }).select("_id").lean();
+        if (adminUser) advisorId = adminUser._id;
+      }
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -97,8 +129,45 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
       isApproved: true,
     });
 
+    // If a new class advisor is created, auto-assign students of that class
+    // who currently have no advisor or are temporarily assigned to Admin.
+    let reassignedCount = 0;
+    if (role === "advisor") {
+      const adminUsers = await User.find({ role: "admin" }).select("_id").lean();
+      const adminIds = adminUsers.map((a) => a._id);
+      const classStudents = await User.find({
+        role: "student",
+        year: cleanYear,
+        section: cleanSec,
+      }).select("_id advisor").lean();
+      const activeAdvisors = await User.find({
+        role: "advisor",
+        _id: { $ne: user._id },
+      }).select("_id").lean();
+      const activeAdvisorSet = new Set(activeAdvisors.map((a) => String(a._id)));
+      const adminIdSet = new Set(adminIds.map((id) => String(id)));
+
+      const studentIdsToAssign = classStudents
+        .filter((s) => !s.advisor || adminIdSet.has(String(s.advisor)) || !activeAdvisorSet.has(String(s.advisor)))
+        .map((s) => s._id);
+
+      if (studentIdsToAssign.length > 0) {
+        const updateRes = await User.updateMany(
+          { _id: { $in: studentIdsToAssign } },
+          { $set: { advisor: user._id } }
+        );
+        reassignedCount = updateRes.modifiedCount || 0;
+      }
+    }
+
+    const message =
+      role === "advisor" && reassignedCount > 0
+        ? `Advisor created successfully and linked to ${reassignedCount} student(s) in this class.`
+        : "User created successfully";
+
     res.status(201).json({
-      message: "User created successfully",
+      message,
+      reassignedCount,
       user: { id: user._id, name: user.name, email: user.email, role: user.role, assignedClass: user.assignedClass },
     });
   } catch (err) {
@@ -149,12 +218,34 @@ router.delete("/user/:userId", protect, allowRoles("admin"), async (req, res) =>
       return res.status(403).json({ message: "Cannot delete the admin account." });
     }
 
+    let reassignedCount = 0;
     if (user.role === "student") {
       await StudentPoints.deleteOne({ student: user._id });
+    } else if (user.role === "advisor") {
+      // Reassign all students linked to this deleted advisor to the Admin account
+      // so Admin retains direct ownership and students see "Assigned to Admin".
+      const adminUser = await User.findOne({ role: "admin" }).select("_id").lean();
+      const reassignRes = await User.updateMany(
+        { role: "student", advisor: user._id },
+        { $set: { advisor: adminUser ? adminUser._id : null } }
+      );
+      reassignedCount = reassignRes.modifiedCount || 0;
     }
+
     await User.deleteOne({ _id: user._id });
 
-    res.json({ message: "User deleted." });
+    const message =
+      user.role === "advisor"
+        ? reassignedCount > 0
+          ? `Advisor deleted. ${reassignedCount} student(s) reassigned to Admin.`
+          : "Advisor deleted. Any unassigned students default to Admin."
+        : "User deleted.";
+
+    res.json({
+      message,
+      reassignedToAdmin: user.role === "advisor",
+      reassignedCount,
+    });
   } catch (err) {
     console.error("[admin/delete-user]", err);
     res.status(500).json({ message: "Failed to delete user." });

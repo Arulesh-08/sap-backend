@@ -7,20 +7,12 @@ const LOGO_PATH = path.join(__dirname, "..", "assets", "kec-logo.jpeg");
 const COLORS = {
   headerBg: "#1a3c34",
   headerAccent: "#1a7a4c",
-  subHeaderBg: "#2d5a4c",
   tableHeaderBg: "#1a3c34",
   tableHeaderTxt: "#ffffff",
   border: "#cccccc",
-  borderDark: "#888888",
-  altRowBg: "#f8faf9",
+  altRowBg: "#f4f7f6",
   textDark: "#1f2937",
   textMuted: "#4b5563",
-  badgeGreenBg: "#d1fae5",
-  badgeGreenTxt: "#065f46",
-  badgeBlueBg: "#dbeafe",
-  badgeBlueTxt: "#1e40af",
-  badgeAmberBg: "#fef3c7",
-  badgeAmberTxt: "#92400e",
 };
 
 /**
@@ -41,7 +33,7 @@ function formatDate(d) {
 }
 
 /**
- * Generates a comprehensive Category Report PDF Buffer
+ * Generates a Category Report PDF Buffer (A3 Landscape, 12-14pt fonts, zero blank pages)
  */
 async function generateCategoryReportPDF({
   category,
@@ -53,12 +45,13 @@ async function generateCategoryReportPDF({
   records,
 }) {
   return new Promise((resolve, reject) => {
-    // Landscape A4: width 841.89, height 595.28
+    // Landscape A3: width 1190.55, height 841.89 — comfortably fits 12-14pt text
     const doc = new PDFDocument({
-      size: "A4",
+      size: "A3",
       layout: "landscape",
-      margin: 28,
+      margin: 30,
       bufferPages: true,
+      autoFirstPage: true,
     });
 
     const chunks = [];
@@ -68,239 +61,254 @@ async function generateCategoryReportPDF({
 
     const pageWidth = doc.page.width;
     const pageHeight = doc.page.height;
-    const margin = 28;
+    const margin = 30;
     const contentWidth = pageWidth - margin * 2;
+    const bottomLimit = pageHeight - 48;
 
-    // Helper: draw Page Header
     function drawPageHeader(isFirstPage = false) {
-      doc.rect(0, 0, pageWidth, isFirstPage ? 64 : 42).fill(COLORS.headerBg);
+      const barH = isFirstPage ? 74 : 52;
+      doc.rect(0, 0, pageWidth, barH).fill(COLORS.headerBg);
 
       if (fs.existsSync(LOGO_PATH)) {
-        doc.image(LOGO_PATH, margin, isFirstPage ? 8 : 4, {
-          width: isFirstPage ? 48 : 34,
-          height: isFirstPage ? 48 : 34,
+        doc.image(LOGO_PATH, margin, isFirstPage ? 10 : 6, {
+          width: isFirstPage ? 52 : 40,
+          height: isFirstPage ? 52 : 40,
         });
       }
 
-      const textStartX = margin + (isFirstPage ? 56 : 42);
+      const textStartX = margin + (isFirstPage ? 64 : 50);
 
       if (isFirstPage) {
         doc
           .fillColor("#ffffff")
           .font("Helvetica-Bold")
-          .fontSize(13)
-          .text("KONGU ENGINEERING COLLEGE (Autonomous), PERUNDURAI - 638 060", textStartX, 10, {
-            width: contentWidth - 60,
+          .fontSize(14)
+          .text("KONGU ENGINEERING COLLEGE (Autonomous), PERUNDURAI - 638 060", textStartX, 12, {
+            width: contentWidth - 70,
+            lineBreak: false,
           });
         doc
           .font("Helvetica")
-          .fontSize(9.5)
+          .fontSize(12)
           .fillColor("#d8e8e0")
-          .text("DEPARTMENT OF INFORMATION TECHNOLOGY — STUDENT ACTIVITY POINTS (SAP)", textStartX, 26, {
-            width: contentWidth - 60,
+          .text("DEPARTMENT OF INFORMATION TECHNOLOGY — STUDENT ACTIVITY POINTS (SAP)", textStartX, 32, {
+            width: contentWidth - 70,
+            lineBreak: false,
           });
         doc
           .font("Helvetica-Bold")
-          .fontSize(10)
+          .fontSize(12)
           .fillColor("#6ee7b7")
-          .text(`CATEGORY REPORT: ${category || "All Categories"}`, textStartX, 42, {
-            width: contentWidth - 60,
+          .text(`CATEGORY REPORT: ${category || "All Categories"}`, textStartX, 50, {
+            width: contentWidth - 70,
+            ellipsis: true,
+            lineBreak: false,
           });
       } else {
         doc
           .fillColor("#ffffff")
           .font("Helvetica-Bold")
-          .fontSize(10)
-          .text("KONGU ENGINEERING COLLEGE — DEPARTMENT OF INFORMATION TECHNOLOGY", textStartX, 8, {
-            width: contentWidth - 50,
+          .fontSize(14)
+          .text("KONGU ENGINEERING COLLEGE — DEPARTMENT OF INFORMATION TECHNOLOGY", textStartX, 10, {
+            width: contentWidth - 60,
+            lineBreak: false,
           });
         doc
           .font("Helvetica")
-          .fontSize(8.5)
+          .fontSize(12)
           .fillColor("#d8e8e0")
-          .text(`SAP Category Report: ${category || "All Categories"}`, textStartX, 22, {
-            width: contentWidth - 50,
+          .text(`SAP Category Report: ${category || "All Categories"}`, textStartX, 30, {
+            width: contentWidth - 60,
+            ellipsis: true,
+            lineBreak: false,
           });
       }
 
       doc.fillColor(COLORS.textDark);
     }
 
-    // Draw first page header
     drawPageHeader(true);
-
-    let y = 74;
+    let y = 86;
 
     // Filter Badges Bar
-    const yrLabel = year ? `Year: ${year}` : "All Years (I-IV)";
-    const semLabel = semester ? `Semester: ${semester}` : "All Semesters (1-8)";
-    const secLabel = section ? `Section: ${section}` : "All Sections";
+    const yrLabel = year ? `Year: ${year}` : "All Years";
+    const semLabel = semester ? `Sem: ${semester}` : "All Semesters";
+    const secLabel = section ? `Sec: ${section}` : "All Sections";
     const statusLabel = statusFilter ? `Status: ${statusFilter}` : "All Records";
     const dateGenerated = `Generated: ${new Date().toLocaleDateString("en-IN", {
       day: "2-digit",
       month: "short",
       year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
     })}`;
 
-    doc.rect(margin, y, contentWidth, 22).fill("#f0fdf4");
-    doc.rect(margin, y, contentWidth, 22).strokeColor("#bbf7d0").lineWidth(0.5).stroke();
+    doc.rect(margin, y, contentWidth, 28).fill("#f0fdf4");
+    doc.rect(margin, y, contentWidth, 28).strokeColor("#bbf7d0").lineWidth(0.5).stroke();
 
-    doc.font("Helvetica-Bold").fontSize(8).fillColor(COLORS.headerAccent);
+    doc.font("Helvetica-Bold").fontSize(12).fillColor(COLORS.headerAccent);
     doc.text(
-      `Filters Applied: [ ${yrLabel} ]   [ ${semLabel} ]   [ ${secLabel} ]   [ ${statusLabel} ]`,
-      margin + 8,
-      y + 6,
-      { width: contentWidth - 180 }
+      `Filters:  [ ${yrLabel} ]   [ ${semLabel} ]   [ ${secLabel} ]   [ ${statusLabel} ]`,
+      margin + 10,
+      y + 7,
+      { width: contentWidth - 260, ellipsis: true, lineBreak: false }
     );
-    doc.font("Helvetica").fontSize(7.5).fillColor(COLORS.textMuted);
-    doc.text(dateGenerated, pageWidth - margin - 170, y + 6, {
-      width: 165,
+    doc.font("Helvetica").fontSize(12).fillColor(COLORS.textMuted);
+    doc.text(dateGenerated, pageWidth - margin - 240, y + 7, {
+      width: 230,
       align: "right",
+      lineBreak: false,
     });
 
-    y += 28;
+    y += 38;
 
     // Summary Statistics KPI Row
-    const kpiWidth = (contentWidth - 24) / 5;
-    const kpiHeight = 36;
+    const kpiWidth = (contentWidth - 32) / 5;
+    const kpiHeight = 52;
     const kpis = [
-      { label: "Total Submissions", val: summary.totalSubmissions || records.length, color: "#1e3a8a" },
-      { label: "Participants", val: summary.totalParticipants || 0, color: "#065f46" },
-      { label: "Winners / Prizes", val: summary.totalWinners || 0, color: "#b45309" },
+      { label: "Total Submissions", val: String(summary.totalSubmissions || records.length), color: "#1e3a8a" },
+      { label: "Participants", val: String(summary.totalParticipants || 0), color: "#065f46" },
+      { label: "Winners / Prizes", val: String(summary.totalWinners || 0), color: "#b45309" },
       {
-        label: "Cash Prize Recipients",
-        val: `${summary.totalCashPrizeWinners || 0}  (₹${(summary.totalCashPrizeAmount || 0).toLocaleString("en-IN")})`,
+        label: "Cash Prize",
+        val: `${summary.totalCashPrizeWinners || 0} (Rs.${(summary.totalCashPrizeAmount || 0).toLocaleString("en-IN")})`,
         color: "#15803d",
       },
-      { label: "Total Approved Points", val: summary.totalPointsApproved || 0, color: "#4338ca" },
+      { label: "Approved Points", val: String(summary.totalPointsApproved || 0), color: "#4338ca" },
     ];
 
     kpis.forEach((kpi, idx) => {
-      const kpiX = margin + idx * (kpiWidth + 6);
+      const kpiX = margin + idx * (kpiWidth + 8);
       doc.rect(kpiX, y, kpiWidth, kpiHeight).fill("#ffffff");
       doc.rect(kpiX, y, kpiWidth, kpiHeight).strokeColor(COLORS.border).lineWidth(0.5).stroke();
 
-      doc.font("Helvetica").fontSize(7).fillColor(COLORS.textMuted);
-      doc.text(kpi.label, kpiX + 4, y + 5, { width: kpiWidth - 8, align: "center" });
+      doc.font("Helvetica").fontSize(12).fillColor(COLORS.textMuted);
+      doc.text(kpi.label, kpiX + 4, y + 8, { width: kpiWidth - 8, align: "center", lineBreak: false });
 
-      doc.font("Helvetica-Bold").fontSize(10.5).fillColor(kpi.color);
-      doc.text(String(kpi.val), kpiX + 4, y + 17, { width: kpiWidth - 8, align: "center" });
+      doc.font("Helvetica-Bold").fontSize(14).fillColor(kpi.color);
+      doc.text(kpi.val, kpiX + 4, y + 27, { width: kpiWidth - 8, align: "center", ellipsis: true, lineBreak: false });
     });
 
-    y += kpiHeight + 10;
+    y += kpiHeight + 16;
 
     // Class-Wise Summary Mini Table (if available)
     if (summary.classBreakdown && Object.keys(summary.classBreakdown).length > 0) {
-      doc.font("Helvetica-Bold").fontSize(8.5).fillColor(COLORS.headerBg);
-      doc.text("Class-Wise Breakdown Summary:", margin, y);
-      y += 12;
-
+      const classes = Object.keys(summary.classBreakdown).sort();
       const classCols = [
-        { label: "Class", w: 80, align: "left" },
-        { label: "Participants", w: 80, align: "center" },
-        { label: "Winners", w: 80, align: "center" },
-        { label: "Cash Prize Winners", w: 105, align: "center" },
-        { label: "Total Cash Prize (₹)", w: 110, align: "right" },
-        { label: "Total Points", w: 80, align: "center" },
+        { label: "Class", w: 150, align: "left" },
+        { label: "Participants", w: 120, align: "center" },
+        { label: "Winners", w: 110, align: "center" },
+        { label: "Cash Winners", w: 130, align: "center" },
+        { label: "Cash Prize (Rs.)", w: 160, align: "right" },
+        { label: "Total Points", w: 120, align: "center" },
       ];
+      const miniW = classCols.reduce((s, c) => s + c.w, 0);
 
-      const cHeaderH = 16;
-      doc.rect(margin, y, 80 + 80 + 80 + 105 + 110 + 80, cHeaderH).fill("#e2e8f0");
+      doc.font("Helvetica-Bold").fontSize(13).fillColor(COLORS.headerBg);
+      doc.text("Class-Wise Breakdown Summary:", margin, y, { lineBreak: false });
+      y += 20;
+
+      const cHeaderH = 26;
+      doc.rect(margin, y, miniW, cHeaderH).fill("#e2e8f0");
       let cx = margin;
-      doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#1e293b");
+      doc.font("Helvetica-Bold").fontSize(12).fillColor("#1e293b");
       classCols.forEach((col) => {
-        doc.text(col.label, cx + 3, y + 4, { width: col.w - 6, align: col.align });
+        doc.text(col.label, cx + 6, y + 6, { width: col.w - 12, align: col.align, lineBreak: false });
         cx += col.w;
       });
       y += cHeaderH;
 
-      const classes = Object.keys(summary.classBreakdown).sort();
       classes.forEach((cName, cIdx) => {
+        const rowH = 24;
+        if (y + rowH > bottomLimit) {
+          doc.addPage();
+          drawPageHeader(false);
+          y = 66;
+        }
         const item = summary.classBreakdown[cName];
         const rowBg = cIdx % 2 === 0 ? "#ffffff" : "#f8fafc";
-        const rowH = 14;
-        doc.rect(margin, y, 80 + 80 + 80 + 105 + 110 + 80, rowH).fill(rowBg);
-        doc.rect(margin, y, 80 + 80 + 80 + 105 + 110 + 80, rowH).strokeColor("#cbd5e1").lineWidth(0.3).stroke();
+        doc.rect(margin, y, miniW, rowH).fill(rowBg);
+        doc.rect(margin, y, miniW, rowH).strokeColor("#cbd5e1").lineWidth(0.3).stroke();
 
         cx = margin;
-        doc.font("Helvetica-Bold").fontSize(7).fillColor("#1e293b");
-        doc.text(cName, cx + 3, y + 3, { width: 80 - 6, align: "left" });
-        cx += 80;
+        doc.font("Helvetica-Bold").fontSize(12).fillColor("#1e293b");
+        doc.text(cName, cx + 6, y + 5, { width: classCols[0].w - 12, align: "left", ellipsis: true, lineBreak: false });
+        cx += classCols[0].w;
 
-        doc.font("Helvetica").fontSize(7).fillColor("#334155");
-        doc.text(String(item.participants || 0), cx + 3, y + 3, { width: 80 - 6, align: "center" });
-        cx += 80;
+        doc.font("Helvetica").fontSize(12).fillColor("#334155");
+        doc.text(String(item.participants || 0), cx + 6, y + 5, { width: classCols[1].w - 12, align: "center", lineBreak: false });
+        cx += classCols[1].w;
 
         doc.font("Helvetica-Bold").fillColor(item.winners > 0 ? "#b45309" : "#64748b");
-        doc.text(String(item.winners || 0), cx + 3, y + 3, { width: 80 - 6, align: "center" });
-        cx += 80;
+        doc.text(String(item.winners || 0), cx + 6, y + 5, { width: classCols[2].w - 12, align: "center", lineBreak: false });
+        cx += classCols[2].w;
 
         doc.fillColor(item.cashWinners > 0 ? "#15803d" : "#64748b");
-        doc.text(String(item.cashWinners || 0), cx + 3, y + 3, { width: 105 - 6, align: "center" });
-        cx += 105;
+        doc.text(String(item.cashWinners || 0), cx + 6, y + 5, { width: classCols[3].w - 12, align: "center", lineBreak: false });
+        cx += classCols[3].w;
 
-        doc.text(item.cashAmount ? `₹${item.cashAmount.toLocaleString("en-IN")}` : "₹0", cx + 3, y + 3, {
-          width: 110 - 6,
+        doc.text(`Rs.${(item.cashAmount || 0).toLocaleString("en-IN")}`, cx + 6, y + 5, {
+          width: classCols[4].w - 12,
           align: "right",
+          lineBreak: false,
         });
-        cx += 110;
+        cx += classCols[4].w;
 
         doc.font("Helvetica-Bold").fillColor("#1e3a8a");
-        doc.text(String(item.points || 0), cx + 3, y + 3, { width: 80 - 6, align: "center" });
+        doc.text(String(item.points || 0), cx + 6, y + 5, { width: classCols[5].w - 12, align: "center", lineBreak: false });
 
         y += rowH;
       });
 
-      y += 10;
+      y += 18;
     }
 
-    // Detailed Student Records Table
-    doc.font("Helvetica-Bold").fontSize(8.5).fillColor(COLORS.headerBg);
-    doc.text(`Student Participation & Award Details (${records.length} Submissions):`, margin, y);
-    y += 12;
-
-    // Columns specification:
-    // Total available width: contentWidth (approx 785 pt)
+    // Columns sized to fill A3 landscape contentWidth (~1130 pt) at 12pt font
     const columns = [
-      { key: "sno", label: "S.No", w: 26, align: "center" },
-      { key: "roll", label: "Roll No.", w: 55, align: "center" },
-      { key: "name", label: "Student Name", w: 85, align: "left" },
-      { key: "class", label: "Class", w: 42, align: "center" },
-      { key: "sem", label: "Sem", w: 26, align: "center" },
-      { key: "date", label: "Date", w: 48, align: "center" },
-      { key: "college", label: "College / Institution", w: 90, align: "left" },
-      { key: "title", label: "Event / Paper Title", w: 105, align: "left" },
-      { key: "location", label: "Location", w: 58, align: "center" },
-      { key: "result", label: "Result", w: 55, align: "center" },
-      { key: "cash", label: "Cash Prize", w: 55, align: "right" },
-      { key: "pts", label: "Pts", w: 30, align: "center" },
-      { key: "status", label: "Status / Code", w: 65, align: "center" },
+      { label: "S.No", w: 46, align: "center" },
+      { label: "Roll No.", w: 90, align: "center" },
+      { label: "Student Name", w: 140, align: "left" },
+      { label: "Class", w: 62, align: "center" },
+      { label: "Sem", w: 44, align: "center" },
+      { label: "Date", w: 86, align: "center" },
+      { label: "College", w: 130, align: "left" },
+      { label: "Event / Paper Title", w: 162, align: "left" },
+      { label: "Location", w: 84, align: "center" },
+      { label: "Result", w: 82, align: "center" },
+      { label: "Cash", w: 72, align: "right" },
+      { label: "Pts", w: 46, align: "center" },
+      { label: "Status", w: 86, align: "center" },
     ];
 
+    const tableHeaderH = 28;
+    const rowH = 24;
+
+    if (y + 22 + tableHeaderH + (records.length > 0 ? rowH : 0) > bottomLimit) {
+      doc.addPage();
+      drawPageHeader(false);
+      y = 66;
+    }
+
+    doc.font("Helvetica-Bold").fontSize(13).fillColor(COLORS.headerBg);
+    doc.text(`Student Participation & Award Details (${records.length} Submissions):`, margin, y, { lineBreak: false });
+    y += 22;
+
     function drawTableHeader() {
-      const hH = 20;
-      doc.rect(margin, y, contentWidth, hH).fill(COLORS.tableHeaderBg);
+      doc.rect(margin, y, contentWidth, tableHeaderH).fill(COLORS.tableHeaderBg);
       let colX = margin;
-      doc.font("Helvetica-Bold").fontSize(7).fillColor(COLORS.tableHeaderTxt);
+      doc.font("Helvetica-Bold").fontSize(12).fillColor(COLORS.tableHeaderTxt);
       columns.forEach((col) => {
-        doc.text(col.label, colX + 2, y + 5, { width: col.w - 4, align: col.align });
+        doc.text(col.label, colX + 3, y + 7, { width: col.w - 6, align: col.align, lineBreak: false });
         colX += col.w;
       });
-      y += hH;
+      y += tableHeaderH;
     }
 
     drawTableHeader();
 
-    // Table rows
-    const rowH = 18;
     records.forEach((rec, idx) => {
-      // Check if row exceeds page height
-      if (y + rowH > pageHeight - 38) {
+      if (y + rowH > bottomLimit) {
         doc.addPage();
         drawPageHeader(false);
-        y = 50;
+        y = 66;
         drawTableHeader();
       }
 
@@ -309,121 +317,100 @@ async function generateCategoryReportPDF({
       doc.rect(margin, y, contentWidth, rowH).strokeColor(COLORS.border).lineWidth(0.3).stroke();
 
       let colX = margin;
-
-      // S.No
-      doc.font("Helvetica").fontSize(6.5).fillColor(COLORS.textDark);
-      doc.text(String(idx + 1), colX + 1, y + 4, { width: columns[0].w - 2, align: "center" });
+      doc.font("Helvetica").fontSize(12).fillColor(COLORS.textDark);
+      doc.text(String(idx + 1), colX + 2, y + 5, { width: columns[0].w - 4, align: "center", lineBreak: false });
       colX += columns[0].w;
 
-      // Roll No.
-      doc.font("Helvetica-Bold").fontSize(6.5).fillColor(COLORS.textDark);
-      doc.text(rec.rollNumber || "-", colX + 1, y + 4, { width: columns[1].w - 2, align: "center" });
+      doc.font("Helvetica-Bold").fontSize(12).fillColor(COLORS.textDark);
+      doc.text(rec.rollNumber || "-", colX + 2, y + 5, { width: columns[1].w - 4, align: "center", ellipsis: true, lineBreak: false });
       colX += columns[1].w;
 
-      // Name
-      doc.font("Helvetica").fontSize(6.5).fillColor(COLORS.textDark);
-      doc.text(rec.studentName || rec.name || "-", colX + 2, y + 4, {
-        width: columns[2].w - 4,
-        ellipsis: true,
-      });
+      doc.font("Helvetica").fontSize(12).fillColor(COLORS.textDark);
+      doc.text(rec.studentName || rec.name || "-", colX + 4, y + 5, { width: columns[2].w - 8, ellipsis: true, lineBreak: false });
       colX += columns[2].w;
 
-      // Class (Year & Sec)
       const yrRoman = rec.year === 1 ? "I" : rec.year === 2 ? "II" : rec.year === 3 ? "III" : "IV";
-      doc.text(`${yrRoman}-${rec.section || "A"}`, colX + 1, y + 4, {
-        width: columns[3].w - 2,
-        align: "center",
-      });
+      doc.text(`${yrRoman}-${rec.section || "A"}`, colX + 2, y + 5, { width: columns[3].w - 4, align: "center", lineBreak: false });
       colX += columns[3].w;
 
-      // Sem
-      doc.text(String(rec.semester || 1), colX + 1, y + 4, { width: columns[4].w - 2, align: "center" });
+      doc.text(String(rec.semester || 1), colX + 2, y + 5, { width: columns[4].w - 4, align: "center", lineBreak: false });
       colX += columns[4].w;
 
-      // Date
-      doc.text(formatDate(rec.eventDate), colX + 1, y + 4, { width: columns[5].w - 2, align: "center" });
+      doc.text(formatDate(rec.eventDate), colX + 2, y + 5, { width: columns[5].w - 4, align: "center", lineBreak: false });
       colX += columns[5].w;
 
-      // College
-      doc.text(rec.collegeName || "KEC", colX + 2, y + 4, {
-        width: columns[6].w - 4,
-        ellipsis: true,
-      });
+      doc.text(rec.collegeName || "KEC", colX + 4, y + 5, { width: columns[6].w - 8, ellipsis: true, lineBreak: false });
       colX += columns[6].w;
 
-      // Title
-      doc.text(rec.title || rec.type || "-", colX + 2, y + 4, {
-        width: columns[7].w - 4,
-        ellipsis: true,
-      });
+      doc.text(rec.title || rec.type || "-", colX + 4, y + 5, { width: columns[7].w - 8, ellipsis: true, lineBreak: false });
       colX += columns[7].w;
 
-      // Location (Inside/Outside / National)
-      const locText = rec.insideOrOutside === "Outside KEC"
-        ? (rec.isNational ? "Outside (Nat)" : "Outside KEC")
-        : "Inside KEC";
-      doc.text(locText, colX + 1, y + 4, { width: columns[8].w - 2, align: "center", ellipsis: true });
+      const locText = rec.insideOrOutside === "Outside KEC" ? "Outside" : "Inside";
+      doc.text(locText, colX + 2, y + 5, { width: columns[8].w - 4, align: "center", ellipsis: true, lineBreak: false });
       colX += columns[8].w;
 
-      // Result (Winner / Participant)
       const isWinner = rec.participationStatus === "Winner" || rec.type?.toLowerCase().includes("prize");
       doc.font(isWinner ? "Helvetica-Bold" : "Helvetica").fillColor(isWinner ? "#b45309" : COLORS.textDark);
-      doc.text(isWinner ? "Winner" : (rec.participationStatus || "Participant"), colX + 1, y + 4, {
-        width: columns[9].w - 2,
+      doc.text(isWinner ? "Winner" : (rec.participationStatus || "Participant"), colX + 2, y + 5, {
+        width: columns[9].w - 4,
         align: "center",
+        ellipsis: true,
+        lineBreak: false,
       });
       colX += columns[9].w;
 
-      // Cash Prize
       const hasCash = rec.hasCashPrize && rec.cashPrizeAmount > 0;
-      doc.font(hasCash ? "Helvetica-Bold" : "Helvetica").fillColor(hasCash ? "#15803d" : "#94a3b8");
-      doc.text(hasCash ? `₹${rec.cashPrizeAmount}` : "-", colX + 1, y + 4, {
-        width: columns[10].w - 4,
+      doc.font(hasCash ? "Helvetica-Bold" : "Helvetica").fillColor(hasCash ? "#15803d" : "#64748b");
+      doc.text(hasCash ? `Rs.${rec.cashPrizeAmount}` : "-", colX + 2, y + 5, {
+        width: columns[10].w - 6,
         align: "right",
+        ellipsis: true,
+        lineBreak: false,
       });
       colX += columns[10].w;
 
-      // Pts
       const pts = rec.currentStage === "completed" ? rec.pointsApproved : rec.pointsClaimed;
       doc.font("Helvetica-Bold").fillColor(pts > 0 ? "#1a7a4c" : "#64748b");
-      doc.text(String(pts || 0), colX + 1, y + 4, { width: columns[11].w - 2, align: "center" });
+      doc.text(String(pts || 0), colX + 2, y + 5, { width: columns[11].w - 4, align: "center", lineBreak: false });
       colX += columns[11].w;
 
-      // Status / Code
       const isCompleted = rec.currentStage === "completed";
-      doc.font("Helvetica").fontSize(6).fillColor(isCompleted ? "#065f46" : "#b45309");
-      const statText = isCompleted ? (rec.verificationCode || "VERIFIED") : rec.currentStage.toUpperCase();
-      doc.text(statText, colX + 1, y + 5, { width: columns[12].w - 2, align: "center", ellipsis: true });
+      doc.font("Helvetica").fontSize(12).fillColor(isCompleted ? "#065f46" : "#b45309");
+      const statText = isCompleted ? "VERIFIED" : String(rec.currentStage || "PENDING").toUpperCase();
+      doc.text(statText, colX + 2, y + 5, { width: columns[12].w - 4, align: "center", ellipsis: true, lineBreak: false });
 
       y += rowH;
     });
 
-    // Signature Block at End
-    if (y + 40 > pageHeight - 30) {
+    // Signature Block — stays on same page whenever space allows
+    if (y + 52 > bottomLimit) {
       doc.addPage();
       drawPageHeader(false);
-      y = 50;
+      y = 70;
     }
 
-    y += 24;
-    doc.font("Helvetica-Bold").fontSize(8.5).fillColor(COLORS.textDark);
-    doc.text("Class Advisor Signature: _______________________", margin + 30, y);
-    doc.text("Head of Department (IT): _______________________", pageWidth - margin - 250, y);
+    y += 28;
+    doc.font("Helvetica-Bold").fontSize(13).fillColor(COLORS.textDark);
+    doc.text("Class Advisor Signature: _______________________", margin + 20, y, { lineBreak: false });
+    doc.text("Head of Department (IT): _______________________", pageWidth - margin - 380, y, { lineBreak: false });
 
-    // Apply Page Numbers to All Pages
+    // Stamp page numbers with bottom margin temporarily zeroed so PDFKit NEVER adds blank pages
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
+      const savedBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
       doc
         .font("Helvetica")
-        .fontSize(7)
-        .fillColor("#94a3b8")
+        .fontSize(12)
+        .fillColor("#64748b")
         .text(
-          `Page ${i + 1} of ${range.count}   |   Kongu Engineering College — SAP Evaluation Management System`,
+          `Page ${i + 1} of ${range.count}   |   Kongu Engineering College — SAP Evaluation System`,
           margin,
-          pageHeight - 20,
-          { width: contentWidth, align: "center" }
+          pageHeight - 30,
+          { width: contentWidth, align: "center", lineBreak: false }
         );
+      doc.page.margins.bottom = savedBottom;
     }
 
     doc.end();

@@ -379,16 +379,21 @@ router.get("/my-points", protect, allowRoles("student"), async (req, res) => {
 router.get("/pending", protect, allowRoles("mentor", "advisor", "hod", "admin"), async (req, res) => {
   try {
     const stage = req.user.role;
+    const isAdmin = stage === "admin";
     let advisorUser = null;
     if (stage === "advisor") {
       advisorUser = await User.findById(req.user.id).select("_id year section").lean();
     }
 
-    const records = await StudentPoints.find({ "activities.currentStage": stage })
+    const queryFilter = isAdmin
+      ? { "activities.currentStage": { $in: ["mentor", "advisor", "hod"] } }
+      : { "activities.currentStage": stage };
+
+    const records = await StudentPoints.find(queryFilter)
       .populate({
         path: "student",
         select: "name rollNumber department year section advisor",
-        populate: { path: "advisor", select: "name email assignedClass" },
+        populate: { path: "advisor", select: "name email role assignedClass" },
       })
       .lean();
 
@@ -405,12 +410,19 @@ router.get("/pending", protect, allowRoles("mentor", "advisor", "hod", "admin"),
 
       const totalPointsApproved = record.totalPointsApproved || 0;
       const sapMark = calculateSAPMark(totalPointsApproved);
+      const isFallbackAdmin = !record.student.advisor || record.student.advisor.role === "admin";
       const advisorId = record.student.advisor?._id
         ? record.student.advisor._id.toString()
         : (record.student.advisor ? record.student.advisor.toString() : "");
+      const advisorName = isFallbackAdmin
+        ? "Assigned to Admin"
+        : record.student.advisor.name;
 
       record.activities.forEach((activity) => {
-        if (activity.currentStage === stage) {
+        const matchesStage = isAdmin
+          ? ["mentor", "advisor", "hod"].includes(activity.currentStage)
+          : activity.currentStage === stage;
+        if (matchesStage) {
           pending.push({
             studentId: record.student._id,
             studentName: record.student.name,
@@ -418,7 +430,8 @@ router.get("/pending", protect, allowRoles("mentor", "advisor", "hod", "admin"),
             department: record.student.department,
             year: record.student.year || 2,
             section: record.student.section || "A",
-            advisorName: record.student.advisor?.name || "",
+            advisorName,
+            advisorIsAdmin: isFallbackAdmin,
             advisorId,
             isMyClass: true,
             canApprove: true,
@@ -464,7 +477,7 @@ router.get("/all", protect, allowRoles("mentor", "advisor", "hod", "admin"), asy
     const records = await StudentPoints.find({}).populate({
       path: "student",
       select: "name rollNumber department year section advisor",
-      populate: { path: "advisor", select: "name email assignedClass" }
+      populate: { path: "advisor", select: "name email role assignedClass" }
     }).lean();
 
     const all = [];
@@ -472,9 +485,13 @@ router.get("/all", protect, allowRoles("mentor", "advisor", "hod", "admin"), asy
       if (!record.student) return;
       const totalPointsApproved = record.totalPointsApproved || 0;
       const sapMark = calculateSAPMark(totalPointsApproved);
+      const isFallbackAdmin = !record.student.advisor || record.student.advisor.role === "admin";
       const advisorId = record.student.advisor?._id
         ? record.student.advisor._id.toString()
         : (record.student.advisor ? record.student.advisor.toString() : "");
+      const advisorName = isFallbackAdmin
+        ? "Assigned to Admin"
+        : record.student.advisor.name;
 
       const isMyClass = advisorUser ? isAdvisorForStudent(advisorUser, record.student) : true;
       const canApprove = req.user.role === "admin" || req.user.role === "hod" || (req.user.role === "advisor" && isMyClass);
@@ -493,7 +510,8 @@ router.get("/all", protect, allowRoles("mentor", "advisor", "hod", "admin"), asy
           department: record.student.department,
           year: record.student.year || 2,
           section: record.student.section || "A",
-          advisorName: record.student.advisor?.name || "",
+          advisorName,
+          advisorIsAdmin: isFallbackAdmin,
           advisorId,
           isMyClass,
           canApprove,
@@ -682,7 +700,7 @@ router.get("/student-summary", protect, allowRoles("mentor", "advisor", "hod", "
     const students = await User
       .find(filter)
       .select("name email rollNumber department year section advisor")
-      .populate("advisor", "name email assignedClass")
+      .populate("advisor", "name email role assignedClass")
       .sort({ rollNumber: 1 })
       .lean();
 
@@ -727,7 +745,22 @@ router.get("/student-summary", protect, allowRoles("mentor", "advisor", "hod", "
         department: student.department,
         year: student.year || 2,
         section: student.section || "A",
-        advisor: student.advisor ? { name: student.advisor.name, email: student.advisor.email, assignedClass: student.advisor.assignedClass } : null,
+        advisor:
+          student.advisor && student.advisor.role !== "admin"
+            ? {
+                name: student.advisor.name,
+                email: student.advisor.email,
+                assignedClass: student.advisor.assignedClass,
+                role: student.advisor.role,
+                isAdminFallback: false,
+              }
+            : {
+                name: "Assigned to Admin",
+                email: student.advisor?.email || "",
+                assignedClass: "Admin",
+                role: "admin",
+                isAdminFallback: true,
+              },
         categoryCounts,
         total,
         totalPoints,

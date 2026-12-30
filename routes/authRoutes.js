@@ -35,6 +35,29 @@ function validatePassword(password) {
   return null; // valid
 }
 
+// Resolve a student's assigned class advisor.
+// If the advisor was deleted (null), unassigned, or points to Admin, return Admin fallback.
+function formatAssignedAdvisor(advisorDoc, adminUser = null) {
+  if (!advisorDoc || advisorDoc.role === "admin") {
+    return {
+      id: advisorDoc?._id || adminUser?._id || null,
+      name: "Assigned to Admin",
+      email: advisorDoc?.email || adminUser?.email || ADMIN_EMAIL || "",
+      role: "admin",
+      assignedClass: "Admin",
+      isAdminFallback: true,
+    };
+  }
+  return {
+    id: advisorDoc._id,
+    name: advisorDoc.name,
+    email: advisorDoc.email,
+    role: advisorDoc.role,
+    assignedClass: advisorDoc.assignedClass || "",
+    isAdminFallback: false,
+  };
+}
+
 // POST /api/auth/register
 router.post("/register", registerLimiter, async (req, res) => {
   try {
@@ -67,11 +90,16 @@ router.post("/register", registerLimiter, async (req, res) => {
       return res.status(400).json({ message: "Email already registered." });
     }
 
-    // Auto-link advisor for student if matching advisor exists for their year and section
+    // Auto-link advisor for student (falls back to Admin if no matching advisor exists)
     let advisorId = null;
     if (finalRole === "student") {
       const matchedAdvisor = await User.findOne({ role: "advisor", year: cleanYear, section: cleanSec }).select("_id").lean();
-      if (matchedAdvisor) advisorId = matchedAdvisor._id;
+      if (matchedAdvisor) {
+        advisorId = matchedAdvisor._id;
+      } else {
+        const adminUser = await User.findOne({ role: "admin" }).select("_id").lean();
+        if (adminUser) advisorId = adminUser._id;
+      }
     }
 
     // Cost 10 is OWASP-compliant and ~4x faster than cost 12 under mass concurrent load
@@ -117,7 +145,9 @@ router.post("/login", loginLimiter, async (req, res) => {
     }
 
     const cleanEmail = sanitise(email).toLowerCase();
-    const user = await User.findOne({ email: cleanEmail }).lean();
+    const user = await User.findOne({ email: cleanEmail })
+      .populate("advisor", "name email role assignedClass")
+      .lean();
 
     // Constant-time compare even when user doesn't exist to resist timing attacks
     const isMatch = user
@@ -136,6 +166,15 @@ router.post("/login", loginLimiter, async (req, res) => {
     }
 
     const role = ADMIN_EMAIL && cleanEmail === ADMIN_EMAIL ? "admin" : user.role;
+
+    let assignedAdvisor = null;
+    if (role === "student") {
+      const needsAdminFallback = !user.advisor || user.advisor.role === "admin";
+      const adminUser = needsAdminFallback
+        ? await User.findOne({ role: "admin" }).select("_id email").lean()
+        : null;
+      assignedAdvisor = formatAssignedAdvisor(user.advisor, adminUser);
+    }
 
     // JWT expires in 1 day to limit stolen-token exposure
     const token = jwt.sign(
@@ -158,6 +197,7 @@ router.post("/login", loginLimiter, async (req, res) => {
         academicYear: user.academicYear || "2024-2025",
         section: user.section || "A",
         assignedClass: user.assignedClass || "",
+        assignedAdvisor,
       },
     });
   } catch (err) {
@@ -234,10 +274,22 @@ router.post("/change-password", protect, async (req, res) => {
 // without requiring the user to log out and back in.
 router.get("/me", protect, async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).select("-password").lean();
+    const user = await User.findById(req.user.id)
+      .select("-password")
+      .populate("advisor", "name email role assignedClass")
+      .lean();
     if (!user) return res.status(404).json({ message: "User not found." });
 
     const role = ADMIN_EMAIL && user.email.toLowerCase() === ADMIN_EMAIL ? "admin" : user.role;
+
+    let assignedAdvisor = null;
+    if (role === "student") {
+      const needsAdminFallback = !user.advisor || user.advisor.role === "admin";
+      const adminUser = needsAdminFallback
+        ? await User.findOne({ role: "admin" }).select("_id email").lean()
+        : null;
+      assignedAdvisor = formatAssignedAdvisor(user.advisor, adminUser);
+    }
 
     res.json({
       id: user._id,
@@ -251,6 +303,7 @@ router.get("/me", protect, async (req, res) => {
       academicYear: user.academicYear || "2024-2025",
       section: user.section || "A",
       assignedClass: user.assignedClass || "",
+      assignedAdvisor,
     });
   } catch (err) {
     console.error("[me]", err);
