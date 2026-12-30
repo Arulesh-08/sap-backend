@@ -66,7 +66,7 @@ function handleUpload(req, res, next) {
   upload.single("certificate")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(400).json({ message: "Certificate file must be 70KB or smaller." });
+        return res.status(400).json({ message: "Certificate file must be 5MB or smaller." });
       }
       return res.status(400).json({ message: err.message || "File upload failed." });
     }
@@ -126,6 +126,9 @@ router.post(
         let fileBuffer;
         if (req.file.path.startsWith("http://") || req.file.path.startsWith("https://")) {
           const response = await fetch(req.file.path);
+          if (!response.ok) {
+            throw new Error(`Failed to read uploaded certificate for verification (${response.status}).`);
+          }
           fileBuffer = Buffer.from(await response.arrayBuffer());
         } else {
           fileBuffer = fs.readFileSync(req.file.path);
@@ -195,6 +198,17 @@ router.post(
 
       res.status(201).json({ message: "Activity submitted for advisor review", record });
     } catch (err) {
+      // Best-effort cleanup of orphaned uploaded file on unexpected failure
+      if (req.file && req.file.path) {
+        const fs = require("fs");
+        if (req.file.path.startsWith("http://") || req.file.path.startsWith("https://")) {
+          cloudinary.uploader.destroy(req.file.filename, {
+            resource_type: req.file.mimetype === "application/pdf" ? "raw" : "image",
+          }).catch(() => {});
+        } else if (fs.existsSync(req.file.path)) {
+          try { fs.unlinkSync(req.file.path); } catch (_) {}
+        }
+      }
       console.error("[points/submit]", err);
       res.status(500).json({ message: "Submission failed. Please try again." });
     }
@@ -203,7 +217,7 @@ router.post(
 
 router.get("/my-points", protect, allowRoles("student"), async (req, res) => {
   try {
-    const record = await StudentPoints.findOne({ student: req.user.id });
+    const record = await StudentPoints.findOne({ student: req.user.id }).lean();
     res.json(record || { activities: [], totalPointsApproved: 0 });
   } catch (err) {
     console.error("[points/my-points]", err);
@@ -216,16 +230,16 @@ router.get("/pending", protect, allowRoles("mentor", "advisor", "hod", "admin"),
     const stage = req.user.role;
     let advisorUser = null;
     if (stage === "advisor") {
-      advisorUser = await User.findById(req.user.id);
+      advisorUser = await User.findById(req.user.id).select("_id year section").lean();
     }
 
-    const records = await StudentPoints.find({ "activities.currentStage": stage }).populate(
-      "student",
-      "name rollNumber department year section advisor"
-    ).populate({
-      path: "student",
-      populate: { path: "advisor", select: "name email assignedClass" }
-    });
+    const records = await StudentPoints.find({ "activities.currentStage": stage })
+      .populate({
+        path: "student",
+        select: "name rollNumber department year section advisor",
+        populate: { path: "advisor", select: "name email assignedClass" },
+      })
+      .lean();
 
     const pending = [];
     records.forEach((record) => {
@@ -293,14 +307,14 @@ router.get("/all", protect, allowRoles("mentor", "advisor", "hod", "admin"), asy
   try {
     let advisorUser = null;
     if (req.user.role === "advisor") {
-      advisorUser = await User.findById(req.user.id);
+      advisorUser = await User.findById(req.user.id).select("_id year section").lean();
     }
 
     const records = await StudentPoints.find({}).populate({
       path: "student",
       select: "name rollNumber department year section advisor",
       populate: { path: "advisor", select: "name email assignedClass" }
-    });
+    }).lean();
 
     const all = [];
     records.forEach((record) => {
@@ -370,13 +384,13 @@ router.get("/analytics", protect, allowRoles("mentor", "advisor", "hod", "admin"
   try {
     let advisorUser = null;
     if (req.user.role === "advisor") {
-      advisorUser = await User.findById(req.user.id);
+      advisorUser = await User.findById(req.user.id).select("_id year section").lean();
     }
 
     const records = await StudentPoints.find({}).populate({
       path: "student",
       select: "name rollNumber department year section advisor",
-    });
+    }).lean();
 
     let totalEntries = 0;
     let mentorApprovedCount = 0;
@@ -413,6 +427,10 @@ router.patch(
       const decision = status;
       const role = req.user.role;
 
+      if (!["approved", "rejected"].includes(decision)) {
+        return res.status(400).json({ message: "Status must be 'approved' or 'rejected'." });
+      }
+
       const record = await StudentPoints.findOne({ student: req.params.studentId }).populate({
         path: "student",
         select: "name rollNumber department year section advisor",
@@ -429,9 +447,16 @@ router.patch(
         });
       }
 
+      const stageKey = role === "admin" ? activity.currentStage : role;
+      if (!["mentor", "advisor", "hod"].includes(stageKey)) {
+        return res.status(400).json({
+          message: `Activity is already ${activity.currentStage}, nothing to review.`,
+        });
+      }
+
       // Class Advisors can ONLY review (approve/reject) submissions for their assigned class
       if (role === "advisor") {
-        const advisorUser = await User.findById(req.user.id);
+        const advisorUser = await User.findById(req.user.id).select("_id year section").lean();
         if (!advisorUser || !isAdvisorForStudent(advisorUser, record.student)) {
           const studentClass = `${record.student.year ? `${record.student.year} Year` : ""} Section ${record.student.section || "A"}`;
           return res.status(403).json({
@@ -440,7 +465,7 @@ router.patch(
         }
       }
 
-      const stepField = `${role}Approval`;
+      const stepField = `${stageKey}Approval`;
       activity[stepField].status = decision;
       activity[stepField].approvedBy = req.user.id;
       activity[stepField].remarks = sanitise(remarks || "").slice(0, 500);
@@ -449,7 +474,7 @@ router.patch(
       if (decision === "rejected") {
         activity.currentStage = "rejected";
       } else {
-        const next = NEXT_STAGE[role];
+        const next = NEXT_STAGE[stageKey];
         activity.currentStage = next;
 
         if (next === "completed") {
@@ -496,17 +521,18 @@ router.get("/student-summary", protect, allowRoles("mentor", "advisor", "hod", "
     if (req.query.year) filter.year = Number(req.query.year);
     if (req.query.section) filter.section = req.query.section.toUpperCase();
 
-    const students = await require("../models/User")
+    const students = await User
       .find(filter)
       .select("name email rollNumber department year section advisor")
       .populate("advisor", "name email assignedClass")
-      .sort({ rollNumber: 1 });
+      .sort({ rollNumber: 1 })
+      .lean();
 
     // Get all point records in one query
-    const allRecords = await StudentPoints.find({}).populate("student", "_id");
+    const allRecords = await StudentPoints.find({}).select("student activities").lean();
     const recordByStudent = {};
     allRecords.forEach((r) => {
-      if (r.student) recordByStudent[r.student._id.toString()] = r;
+      if (r.student) recordByStudent[r.student.toString()] = r;
     });
 
     const summary = students.map((student) => {
@@ -588,7 +614,7 @@ router.patch(
 
       // Class Advisors can ONLY revoke submissions for their own assigned class
       if (req.user.role === "advisor") {
-        const advisorUser = await User.findById(req.user.id);
+        const advisorUser = await User.findById(req.user.id).select("_id year section").lean();
         if (!advisorUser || !isAdvisorForStudent(advisorUser, record.student)) {
           return res.status(403).json({
             message: "Access denied. Class Advisors can only revoke submissions for their own class.",
@@ -601,15 +627,16 @@ router.patch(
       activity.verificationCode = undefined;
 
       // Record who revoked it and why, on the reviewer's own approval slot
+      // (admin revokes are recorded on hodApproval since there is no adminApproval slot)
       const role = req.user.role;
-      const stepField = `${role}Approval`;
+      const stepField = role === "admin" ? "hodApproval" : `${role}Approval`;
       activity[stepField].status = "rejected";
       activity[stepField].approvedBy = req.user.id;
-      activity[stepField].remarks = remarks || "Verification revoked after re-review";
+      activity[stepField].remarks = sanitise(remarks || "Verification revoked after re-review").slice(0, 500);
       activity[stepField].date = new Date();
 
       record.recalculateTotal();
-      await record.save();
+      await record.save({ validateModifiedOnly: true });
 
       res.json({ message: "Verification revoked", record });
     } catch (err) {

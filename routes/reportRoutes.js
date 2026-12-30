@@ -351,12 +351,12 @@ router.get("/summary/advisor", protect, async (req, res) => {
     if (querySec) filter.section = querySec;
 
     const students = await User.find(filter)
-      .select("name rollNumber department year section advisor").sort({ rollNumber: 1 });
+      .select("name rollNumber department year section advisor").sort({ rollNumber: 1 }).lean();
 
-    const allRecords = await StudentPoints.find({}).populate("student", "_id");
+    const allRecords = await StudentPoints.find({}).select("student activities").lean();
     const recordByStudent = {};
     allRecords.forEach((r) => {
-      if (r.student) recordByStudent[r.student._id.toString()] = r;
+      if (r.student) recordByStudent[r.student.toString()] = r;
     });
 
     const PDFDocument = require("pdfkit");

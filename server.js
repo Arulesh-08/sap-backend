@@ -29,7 +29,7 @@ if (!fs.existsSync(uploadsDir)) {
 }
 
 // ── Security headers (Helmet) ────────────────────────────────────────────────
-// Configured to allow Google OAuth popups and separate Vercel frontend deployment
+// Configured for separate Vercel frontend deployment
 app.use(
   helmet({
     crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
@@ -72,7 +72,7 @@ app.use(
 app.use(express.json({ limit: "50kb" }));
 app.use(express.urlencoded({ extended: true, limit: "50kb" }));
 
-// ── Broad API rate limiter (200 req / 15 min per IP) ─────────────────────────
+// ── High-capacity API rate limiter (2,000 req / 15 min per user, 10,000/IP public)
 app.use("/api", apiLimiter);
 
 // Serve static uploaded files
@@ -80,14 +80,28 @@ app.use("/uploads", express.static(uploadsDir));
 
 // Connect to MongoDB with high-concurrency connection pool
 const mongoURI = process.env.MONGO_URI || "mongodb://localhost:27017/sap-db";
+mongoose.connection.on("error", (err) => {
+  console.error("❌ MongoDB runtime error:", err.message);
+});
 mongoose
   .connect(mongoURI, {
-    maxPoolSize: 50,
-    minPoolSize: 10,
-    serverSelectionTimeoutMS: 5000,
+    maxPoolSize: 100,
+    minPoolSize: 5,
+    serverSelectionTimeoutMS: 10000,
+    connectTimeoutMS: 10000,
+    socketTimeoutMS: 45000,
   })
   .then(() => console.log("✅ MongoDB connected successfully with high-concurrency connection pool!"))
   .catch((err) => console.error("❌ MongoDB connection error:", err.message));
+
+// Health check endpoint (includes DB state)
+app.get("/api/health", (_req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(dbReady ? 200 : 503).json({
+    status: dbReady ? "ok" : "degraded",
+    dbState: mongoose.connection.readyState,
+  });
+});
 
 // API Routes — more-specific paths MUST be mounted before broader ones.
 // e.g. /api/admin/sap-structure must come before /api/admin so Express
@@ -111,6 +125,9 @@ app.get("/", (req, res) => {
 // Catches any error passed via next(err). Never leaks stack traces to clients.
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
+  if (err && typeof err.message === "string" && err.message.startsWith("CORS:")) {
+    return res.status(403).json({ message: err.message });
+  }
   console.error("[Unhandled error]", err);
   res.status(err.status || 500).json({ message: "An unexpected error occurred." });
 });

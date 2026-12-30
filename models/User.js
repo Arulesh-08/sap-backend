@@ -13,7 +13,7 @@ const userSchema = new mongoose.Schema(
       trim: true,
       validate: {
         validator: function (email) {
-          if (email.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+          if (AUTHORIZED_ADMIN_EMAIL && email.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
             return true; // designated admin email is exempt from domain restriction
           }
           if (this.role === "student") {
@@ -40,6 +40,7 @@ const userSchema = new mongoose.Schema(
         validator: function (value) {
           if (value === "admin") {
             return (
+              Boolean(AUTHORIZED_ADMIN_EMAIL) &&
               this.email &&
               this.email.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase()
             );
@@ -74,5 +75,9 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Indexes for fast concurrent class/advisor/student lookups
+userSchema.index({ role: 1, year: 1, section: 1 });
+userSchema.index({ advisor: 1 });
 
 module.exports = mongoose.model("User", userSchema);

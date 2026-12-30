@@ -320,9 +320,13 @@ async function downloadFile(url) {
     const arrayBuffer = await res.arrayBuffer();
     return Buffer.from(arrayBuffer);
   } else {
-    // Local filesystem path
+    // Local filesystem path (treat "/uploads/..." as project-relative, not OS root "/")
     const cleanPath = url.startsWith("/") ? url.slice(1) : url;
-    const localFilePath = path.isAbsolute(url) ? url : path.join(__dirname, "..", cleanPath);
+    const localFilePath = url.startsWith("/uploads/")
+      ? path.join(__dirname, "..", cleanPath)
+      : path.isAbsolute(url)
+      ? url
+      : path.join(__dirname, "..", cleanPath);
     if (fs.existsSync(localFilePath)) {
       return fs.promises.readFile(localFilePath);
     }

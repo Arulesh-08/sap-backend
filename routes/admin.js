@@ -33,7 +33,8 @@ router.get("/users", protect, allowRoles("admin"), async (req, res) => {
     const users = await User.find(filter)
       .select("-password")
       .populate("advisor", "name email assignedClass")
-      .sort({ role: 1, rollNumber: 1, createdAt: -1 });
+      .sort({ role: 1, rollNumber: 1, createdAt: -1 })
+      .lean();
     res.json(users);
   } catch (err) {
     console.error("[admin/users]", err);
@@ -78,7 +79,7 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
       if (matchedAdvisor) advisorId = matchedAdvisor._id;
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
+    const hashedPassword = await bcrypt.hash(password, 10);
     const user = await User.create({
       name: cleanName,
       email: cleanEmail,
@@ -100,6 +101,13 @@ router.post("/create-user", protect, allowRoles("admin"), async (req, res) => {
       user: { id: user._id, name: user.name, email: user.email, role: user.role, assignedClass: user.assignedClass },
     });
   } catch (err) {
+    if (err.name === "ValidationError") {
+      const msg = Object.values(err.errors).map((e) => e.message).join(" ");
+      return res.status(400).json({ message: msg || "Invalid user details." });
+    }
+    if (err.code === 11000) {
+      return res.status(400).json({ message: "A user with this email already exists." });
+    }
     console.error("[admin/create-user]", err);
     res.status(500).json({ message: "Failed to create user." });
   }
@@ -152,7 +160,7 @@ router.get("/all-activities", protect, allowRoles("admin"), async (req, res) => 
     const records = await StudentPoints.find({}).populate(
       "student",
       "name rollNumber department year section advisor"
-    );
+    ).lean();
 
     const all = [];
     records.forEach((record) => {
@@ -249,7 +257,7 @@ router.patch(
       }
 
       record.recalculateTotal();
-      await record.save();
+      await record.save({ validateModifiedOnly: true });
 
       res.json({ message: "Reviewed by admin", record });
     } catch (err) {
@@ -272,7 +280,7 @@ router.patch("/reset-password/:userId", protect, allowRoles("admin"), async (req
     const user = await User.findById(req.params.userId);
     if (!user) return res.status(404).json({ message: "User not found." });
 
-    user.password = await bcrypt.hash(newPassword, 12);
+    user.password = await bcrypt.hash(newPassword, 10);
     user.resetToken = null;
     user.resetTokenExpires = null;
     await user.save();

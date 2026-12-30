@@ -2,14 +2,17 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
-const { OAuth2Client } = require("google-auth-library");
 const User = require("../models/User");
 const { protect } = require("../middleware/auth");
-const { loginLimiter, registerLimiter, googleLimiter } = require("../middleware/rateLimiter");
+const { loginLimiter, registerLimiter } = require("../middleware/rateLimiter");
 const router = express.Router();
 
 // Admin email comes from env so it never lives in source code
 const ADMIN_EMAIL = (process.env.AUTHORIZED_ADMIN_EMAIL || "").toLowerCase();
+
+// Valid 60-char bcrypt hash (cost 10) used when email is not found so timing
+// stays roughly uniform across existing vs non-existing accounts.
+const DUMMY_BCRYPT_HASH = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
 // ── Input sanitisation helper ────────────────────────────────────────────────
 // Strips HTML tags and trims whitespace. Keeps the codebase free of XSS
@@ -57,9 +60,9 @@ router.post("/register", registerLimiter, async (req, res) => {
 
     // Public registration ONLY ever creates students — mentor/advisor/HOD
     // accounts must be created by the admin directly (see createStaff.js script)
-    const finalRole = cleanEmail === ADMIN_EMAIL ? "admin" : "student";
+    const finalRole = ADMIN_EMAIL && cleanEmail === ADMIN_EMAIL ? "admin" : "student";
 
-    const existingUser = await User.findOne({ email: cleanEmail });
+    const existingUser = await User.findOne({ email: cleanEmail }).select("_id").lean();
     if (existingUser) {
       return res.status(400).json({ message: "Email already registered." });
     }
@@ -67,11 +70,12 @@ router.post("/register", registerLimiter, async (req, res) => {
     // Auto-link advisor for student if matching advisor exists for their year and section
     let advisorId = null;
     if (finalRole === "student") {
-      const matchedAdvisor = await User.findOne({ role: "advisor", year: cleanYear, section: cleanSec });
+      const matchedAdvisor = await User.findOne({ role: "advisor", year: cleanYear, section: cleanSec }).select("_id").lean();
       if (matchedAdvisor) advisorId = matchedAdvisor._id;
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
+    // Cost 10 is OWASP-compliant and ~4x faster than cost 12 under mass concurrent load
+    const hashedPassword = await bcrypt.hash(password, 10);
     const user = await User.create({
       name: cleanName,
       email: cleanEmail,
@@ -89,9 +93,16 @@ router.post("/register", registerLimiter, async (req, res) => {
 
     res.status(201).json({
       message: "User registered successfully",
-      user: { id: user._id, name: user.name, role: user.role, year: user.year, section: user.section },
+      user: { id: user._id, name: user.name, email: user.email, role: user.role, year: user.year, section: user.section },
     });
   } catch (err) {
+    if (err.name === "ValidationError") {
+      const msg = Object.values(err.errors).map((e) => e.message).join(" ");
+      return res.status(400).json({ message: msg || "Invalid registration details." });
+    }
+    if (err.code === 11000) {
+      return res.status(400).json({ message: "Email already registered." });
+    }
     console.error("[register]", err);
     res.status(500).json({ message: "Registration failed. Please try again." });
   }
@@ -106,21 +117,27 @@ router.post("/login", loginLimiter, async (req, res) => {
     }
 
     const cleanEmail = sanitise(email).toLowerCase();
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail }).lean();
 
     // Constant-time compare even when user doesn't exist to resist timing attacks
-    const dummyHash = "$2a$12$invalidsaltinvalidsaltinvalidsaltinvalid";
     const isMatch = user
       ? await bcrypt.compare(password, user.password)
-      : await bcrypt.compare(password, dummyHash).catch(() => false);
+      : await bcrypt.compare(password, DUMMY_BCRYPT_HASH).catch(() => false);
 
     if (!user || !isMatch) {
       return res.status(400).json({ message: "Invalid email or password." });
     }
 
-    const role = cleanEmail === ADMIN_EMAIL ? "admin" : user.role;
+    // Check approval status for faculty/staff
+    if (user.role !== "student" && user.role !== "admin" && user.isApproved === false) {
+      return res.status(403).json({
+        message: "Your faculty account is pending administrator approval. Please contact the SAP Admin.",
+      });
+    }
 
-    // JWT now expires in 1 day (down from 7 days) to limit stolen-token exposure
+    const role = ADMIN_EMAIL && cleanEmail === ADMIN_EMAIL ? "admin" : user.role;
+
+    // JWT expires in 1 day to limit stolen-token exposure
     const token = jwt.sign(
       { id: user._id, role },
       process.env.JWT_SECRET,
@@ -132,10 +149,13 @@ router.post("/login", loginLimiter, async (req, res) => {
       user: {
         id: user._id,
         name: user.name,
+        email: user.email,
         role,
         department: user.department,
         rollNumber: user.rollNumber,
         year: user.year || 2,
+        semester: user.semester || (user.year === 1 ? 1 : user.year === 2 ? 3 : user.year === 3 ? 5 : 7),
+        academicYear: user.academicYear || "2024-2025",
         section: user.section || "A",
         assignedClass: user.assignedClass || "",
       },
@@ -146,112 +166,12 @@ router.post("/login", loginLimiter, async (req, res) => {
   }
 });
 
-// POST /api/auth/google — Sign in with Google (strictly @kongu.edu and @kongu.ac.in)
-// Users who are registered can log in; unregistered users must sign up first.
-router.post("/google", googleLimiter, async (req, res) => {
-  try {
-    const { credential, email: directEmail } = req.body;
-    if (!credential && !directEmail) {
-      return res.status(400).json({ message: "Google credential token or email is required." });
-    }
-
-    let cleanEmail = "";
-    let userName = "";
-
-    if (credential) {
-      // 1. Cryptographically verify the Google ID token
-      let payload = null;
-      try {
-        const googleClientId = process.env.GOOGLE_CLIENT_ID;
-        const client = new OAuth2Client(googleClientId || undefined);
-
-        if (googleClientId) {
-          const ticket = await client.verifyIdToken({
-            idToken: credential,
-            audience: googleClientId,
-          });
-          payload = ticket.getPayload();
-        } else {
-          // Fallback: Verify via Google's official tokeninfo endpoint if client ID is not set in backend env
-          const response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
-          if (!response.ok) {
-            return res.status(401).json({ message: "Invalid or expired Google token." });
-          }
-          payload = await response.json();
-        }
-      } catch (verifyErr) {
-        console.error("[google-verify-error]", verifyErr.message);
-        return res.status(401).json({ message: "Google authentication failed. Please try again." });
-      }
-
-      if (!payload || !payload.email) {
-        return res.status(400).json({ message: "Could not retrieve email from Google." });
-      }
-
-      cleanEmail = sanitise(payload.email).toLowerCase();
-      userName = sanitise(payload.name || cleanEmail.split("@")[0]);
-    } else {
-      // Direct college email verification for quick sign-in
-      cleanEmail = sanitise(directEmail).toLowerCase();
-      userName = cleanEmail.split("@")[0];
-    }
-
-    const isAdminEmail = Boolean(ADMIN_EMAIL && cleanEmail === ADMIN_EMAIL);
-    const isStudentDomain = cleanEmail.endsWith("@kongu.edu");
-    const isFacultyDomain = cleanEmail.endsWith("@kongu.ac.in");
-
-    // 2. Strict Domain Restriction Enforcement: Only @kongu.edu and @kongu.ac.in (or designated ADMIN)
-    if (!isStudentDomain && !isFacultyDomain && !isAdminEmail) {
-      return res.status(403).json({
-        message: "Access restricted: Only official college Google accounts (@kongu.edu or @kongu.ac.in) are permitted to sign in.",
-      });
-    }
-
-    // 3. User lookup: If registered already, allow login. If not, require signup first!
-    const user = await User.findOne({ email: cleanEmail });
-
-    if (!user) {
-      return res.status(404).json({
-        notRegistered: true,
-        email: cleanEmail,
-        name: userName,
-        message: `Account not found for ${cleanEmail}. Please sign up with your college email first to access the portal.`,
-      });
-    }
-
-    // Check approval status for faculty/staff
-    if (user.role !== "student" && user.role !== "admin" && !user.isApproved) {
-      return res.status(403).json({
-        message: "Your faculty account is pending administrator approval. Please contact the SAP Admin.",
-      });
-    }
-
-    const role = isAdminEmail ? "admin" : user.role;
-
-    // Issue JWT token
-    const token = jwt.sign(
-      { id: user._id, role },
-      process.env.JWT_SECRET,
-      { expiresIn: "1d" }
-    );
-
-    res.json({
-      token,
-      user: {
-        id: user._id,
-        name: user.name,
-        role,
-        department: user.department,
-        rollNumber: user.rollNumber,
-        year: user.year || 2,
-        section: user.section || "A",
-        assignedClass: user.assignedClass || "",
-      },
-    });
-  } catch (err) {
-    console.error("[google-auth]", err);
-    res.status(500).json({ message: "Google authentication failed. Please try again." });
-  }
+// POST /api/auth/google — DISABLED
+// Google Sign-In has been removed in favor of manual college email & password login.
+router.post("/google", async (_req, res) => {
+  res.status(410).json({
+    message: "Google Sign-In has been disabled. Please sign in manually using your college email and password.",
+  });
 });
 
 // POST /api/auth/verify-reset
@@ -294,7 +214,7 @@ router.post("/change-password", protect, async (req, res) => {
       return res.status(400).json({ message: "Incorrect current password." });
     }
 
-    user.password = await bcrypt.hash(newPassword, 12);
+    user.password = await bcrypt.hash(newPassword, 10);
     await user.save();
 
     res.json({ message: "Password updated successfully." });
@@ -309,18 +229,21 @@ router.post("/change-password", protect, async (req, res) => {
 // without requiring the user to log out and back in.
 router.get("/me", protect, async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).select("-password");
+    const user = await User.findById(req.user.id).select("-password").lean();
     if (!user) return res.status(404).json({ message: "User not found." });
 
-    const role = user.email.toLowerCase() === ADMIN_EMAIL ? "admin" : user.role;
+    const role = ADMIN_EMAIL && user.email.toLowerCase() === ADMIN_EMAIL ? "admin" : user.role;
 
     res.json({
       id: user._id,
       name: user.name,
+      email: user.email,
       role,
       department: user.department,
       rollNumber: user.rollNumber,
       year: user.year || 2,
+      semester: user.semester || (user.year === 1 ? 1 : user.year === 2 ? 3 : user.year === 3 ? 5 : 7),
+      academicYear: user.academicYear || "2024-2025",
       section: user.section || "A",
       assignedClass: user.assignedClass || "",
     });
